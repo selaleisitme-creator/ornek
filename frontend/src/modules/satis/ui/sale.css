@@ -1,0 +1,121 @@
+/* Sale wizard and the patient history's sale buttons. Colours come from the shared tokens in shared/ui/ui.css. */
+
+.sale-wizard, .sale-step { display: grid; gap: 14px; }
+.sale-muted { margin: 0; color: var(--ui-muted); font-size: 13px; }
+.sale-note { margin: 0; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+.sale-note.info { background: color-mix(in srgb, var(--ui-ok) 10%, #fff); color: var(--ui-ok); }
+.sale-note.warn { background: var(--ui-cream); color: var(--ui-warn); }
+.sale-groups { display: flex; flex-wrap: wrap; gap: 8px; }
+.sale-groups button {
+  padding: 8px 14px; border: 1px solid var(--ui-line); border-radius: 999px; background: #fff; color: var(--ui-ink);
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.sale-groups button.on { border-color: var(--ui-blue); background: var(--ui-soft); color: var(--ui-blue); }
+.sale-list { display: grid; gap: 6px; }
+.sale-list h4 { margin: 4px 0 0; color: var(--ui-ink); font-size: 14px; }
+.sale-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 10px 12px;
+  border: 1px solid var(--ui-line); border-radius: 10px; background: #fff; color: var(--ui-ink); font: inherit; text-align: left;
+}
+button.sale-row { cursor: pointer; }
+.sale-row.on, button.sale-row:hover { border-color: var(--ui-blue); }
+.sale-row span { display: grid; gap: 2px; }
+.sale-row small, .sale-cart-head small { color: var(--ui-muted); font-size: 12.5px; }
+.sale-money { font-weight: 700; font-variant-numeric: tabular-nums; }
+.sale-custom { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; align-items: end; gap: 10px; padding-top: 6px; }
+.sale-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 6px; border-top: 1px solid var(--ui-line); }
+.sale-cart { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.sale-cart-line { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--ui-line); border-radius: 12px; background: var(--ui-soft); }
+.sale-cart-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.sale-cart-head span { display: grid; gap: 2px; }
+.sale-cart-fields, .sale-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.sale-wide { grid-column: 1 / -1; }
+.sale-link { padding: 0; border: 0; background: none; color: var(--ui-blue); font: inherit; font-size: 13px; text-decoration: underline; cursor: pointer; justify-self: start; }
+.sale-payments { display: grid; gap: 10px; margin: 0; padding: 12px; border: 1px solid var(--ui-line); border-radius: 12px; }
+.sale-payments legend { padding: 0 4px; color: var(--ui-ink); font-size: 14px; font-weight: 700; }
+.sale-payment-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: end; gap: 10px; }
+.sale-summary { display: grid; gap: 4px; margin: 0; padding: 12px; border-radius: 12px; background: var(--ui-soft); }
+.sale-summary div { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+.sale-summary dt { color: var(--ui-muted); }
+.sale-summary dd { margin: 0; font-variant-numeric: tabular-nums; }
+.sale-summary .strong dt, .sale-summary .strong dd { color: var(--ui-ink); font-weight: 700; }
+.sale-summary .due dd { color: var(--ui-warn); font-weight: 700; }
+.sale-site { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--ui-line); border-radius: 12px; }
+.sale-site header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.sale-site header > span:first-child { display: grid; gap: 2px; }
+.sale-site small { color: var(--ui-muted); font-size: 12.5px; }
+.sale-site-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.sale-tick { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; }
+.sale-history-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+
+@media (max-width: 600px) {
+  .sale-custom { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Stok > Satılan ürünler */
+/* Mevcut stok's toolbar grid (stock.css) without the view switch and the bottom action row. */
+.stock-toolbar.sold-toolbar { grid-template-columns: minmax(185px, 340px) minmax(0, 1fr) auto; grid-template-areas: "search . filters"; }
+.stock-price-button:disabled { opacity: .55; cursor: not-allowed; }
+@container stock-page (max-width: 1000px) {
+  .stock-toolbar.sold-toolbar { grid-template-columns: minmax(0, 1fr); grid-template-areas: "search" "filters"; }
+}
+.sold-scroll { overflow-x: auto; border: 1px solid var(--ui-line); border-radius: 12px; background: #fff; }
+.sold-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.sold-table th { padding: 10px 12px; border-bottom: 1px solid var(--ui-line); color: var(--ui-muted); font-size: 12px; text-align: left; white-space: nowrap; }
+.sold-table td { padding: 10px 12px; border-bottom: 1px solid var(--ui-line); vertical-align: top; }
+.sold-table tr.sold-open td { background: var(--ui-soft); }
+.sold-table tr.sold-open:not(.sold-details) td { border-top: 2px solid var(--ui-blue); }
+.sold-table tr.sold-open td:first-child { border-left: 2px solid var(--ui-blue); }
+.sold-table tr.sold-open td:last-child { border-right: 2px solid var(--ui-blue); }
+.sold-table tr.sold-details td { border-bottom: 2px solid var(--ui-blue); }
+.sold-details dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px 16px; margin: 0; }
+.sold-details dt { color: var(--ui-muted); font-size: 12px; }
+.sold-details dd { margin: 0; color: var(--ui-ink); font-weight: 600; }
+/* Row actions: small bordered chips stacked to one width, so "Ayrıntı / Bilgiler / İade al" read as buttons and line up
+   from row to row instead of three underlined links. 32 px tall plus the 6 px gap keeps a usable touch target. */
+.sold-actions { display: inline-flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 92px; }
+.sold-action {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 5px 12px;
+  border: 1px solid var(--ui-line); border-radius: 8px; background: #fff; color: var(--ui-ink);
+  font: inherit; font-size: 13px; font-weight: 600; line-height: 1.2; white-space: nowrap; text-decoration: none; cursor: pointer;
+  box-shadow: 0 1px 2px rgba(23, 43, 77, .06);
+  transition-property: border-color, background-color, color, transform; transition-duration: 150ms; transition-timing-function: ease-out;
+}
+.sold-action:hover { border-color: var(--ui-blue); color: var(--ui-blue); }
+.sold-action:active { transform: scale(.96); }
+.sold-action:focus-visible { outline: 2px solid var(--ui-blue); outline-offset: 2px; }
+.sold-action-main { border-color: transparent; background: var(--ui-blue); color: #fff; }
+.sold-action-main:hover { border-color: transparent; background: var(--ui-blue-dark); color: #fff; }
+.sold-action-main.on { border-color: var(--ui-blue); background: #fff; color: var(--ui-blue); }
+.sold-action-danger { color: var(--ui-danger); }
+.sold-action-danger:hover { border-color: var(--ui-danger); color: var(--ui-danger); }
+@media (prefers-reduced-motion: reduce) { .sold-action:active { transform: none; } }
+
+/* The open row's own buttons sit under the details, split from them by a thin line. */
+.sold-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--ui-line); }
+.sold-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sold-serial { white-space: nowrap; }
+.sold-table td b { text-wrap: pretty; }
+
+/* Phones: each sold row becomes a card, label on the left and value on the right, like Mevcut stok's cards. The product
+   name spans the card's top; the action buttons sit side by side at its foot. */
+@container stock-page (max-width: 610px) {
+  .sold-scroll { overflow: visible; border: 0; background: transparent; }
+  .sold-table, .sold-table tbody { display: block; }
+  .sold-table thead { display: none; }
+  .sold-table tr { display: grid; gap: 6px; margin-bottom: 10px; padding: 12px 14px; border: 1px solid var(--ui-line); border-radius: 12px; background: #fff; }
+  .sold-table td { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 0; border: 0; text-align: right; }
+  .sold-table td::before { content: attr(data-label); flex: none; color: var(--ui-muted); font-size: 12px; text-align: left; }
+  .sold-table td.sold-product { display: block; order: -1; text-align: left; }
+  .sold-table td.sold-product::before, .sold-table td.sold-actions-cell::before { content: none; }
+  .sold-table td.sold-actions-cell { padding-top: 6px; border-top: 1px solid var(--ui-line); }
+  .sold-actions { flex-direction: row; flex-wrap: wrap; width: 100%; }
+  .sold-actions > * { flex: 1 1 0; }
+  .sold-table tr.sold-open td, .sold-table tr.sold-open td:first-child, .sold-table tr.sold-open td:last-child { border-left: 0; border-right: 0; border-top: 0; }
+  .sold-table tr.sold-open { border: 2px solid var(--ui-blue); background: var(--ui-soft); }
+  .sold-table tr.sold-open:not(.sold-details) { margin-bottom: 0; border-bottom-width: 0; border-radius: 12px 12px 0 0; }
+  .sold-table tr.sold-details { margin-top: -1px; border-top: 0; border-radius: 0 0 12px 12px; }
+  .sold-table tr.sold-open:not(.sold-details) td, .sold-table tr.sold-details td { border: 0; background: transparent; }
+  .sold-table tr.sold-details td { display: block; text-align: left; }
+  .sold-table tr.sold-details td::before { content: none; }
+}

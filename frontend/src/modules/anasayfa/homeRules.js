@@ -90,15 +90,8 @@ export function paymentShares(rows) {
   }));
 }
 
-// "Takip bilgisi eksik" leaves out brands whose devices carry no production date or WSA code on their
-// label (Coselgi, as in the design; decided 2026-11-21).
-export const TRACKING_EXEMPT_BRANDS = ["coselgi"];
-
-export function isTrackingExempt(brandName) {
-  // Turkish lower-casing turns "I" into "ı", so "COSELGI" would not match without folding ı back to i.
-  const name = String(brandName ?? "").trim().toLocaleLowerCase("tr-TR").replace(/ı/g, "i");
-  return TRACKING_EXEMPT_BRANDS.includes(name);
-}
+// The tracking exemption lives with the sold-items rule, so the home suggestion and Stok > Satılan ürünler agree.
+export { TRACKING_EXEMPT_BRANDS, isTrackingExempt } from "@/modules/satis/refundRules";
 
 // SGK invoices are cut in the last 7 or the first 7 days of the month (plan 3.7).
 export function isSgkInvoiceWindow(todayIso) {
@@ -126,6 +119,14 @@ export const FOLLOW_UPS = {
   firstCheck: { from: 6, to: 14, coverFrom: 0, coverTo: 15 },
   fortyFive: { from: 38, to: 52, coverFrom: 20, coverTo: 55 },
 };
+
+// "Cihaz bakım iletişimi": a maintenance-due patient is listed only while the device sale is under 5 years old (plan
+// 3.7) and no appointment is booked yet. Once a visit is waiting, the message has nothing left to ask for.
+//   patient: { adaptation_start, next_appointment }; fiveYearsAgo: "YYYY-MM-DD"
+export function needsMaintenanceContact(patient, fiveYearsAgo) {
+  if (patient?.next_appointment) return false;
+  return !patient?.adaptation_start || patient.adaptation_start >= fiveYearsAgo;
+}
 
 export function needsFollowUp(rule, saleDate, todayIso, appointmentDays) {
   const age = daysBetween(saleDate, todayIso);
@@ -167,7 +168,50 @@ const SOURCE_ICONS = [
   [/tavsiye|öneri/i, "other", "★"],
 ];
 
-export function referralIcon(name) {
+// The logos offered in "Simge ekle" (public/source-icons/<key>.svg, simple marks drawn for the panel). A source keeps
+// its choice in referral_sources.icon_path as "preset:<key>", or as a file path in the source-icons bucket.
+export const SOURCE_PRESETS = [
+  { key: "instagram", label: "Instagram" },
+  { key: "facebook", label: "Facebook" },
+  { key: "youtube", label: "YouTube" },
+  { key: "linkedin", label: "LinkedIn" },
+  { key: "tiktok", label: "TikTok" },
+  { key: "whatsapp", label: "WhatsApp" },
+  { key: "x", label: "X / Twitter" },
+  { key: "threads", label: "Threads" },
+  { key: "google", label: "Google" },
+  { key: "pinterest", label: "Pinterest" },
+  { key: "snapchat", label: "Snapchat" },
+  { key: "telegram", label: "Telegram" },
+  { key: "website", label: "Web sitesi" },
+  { key: "phone", label: "Telefon" },
+  { key: "app", label: "Uygulama" },
+];
+
+export const PRESET_PREFIX = "preset:";
+export const ICON_TYPES = ["image/png", "image/webp"];
+export const MAX_ICON_BYTES = 512 * 1024; // the source-icons bucket's own limit (008)
+
+export function presetIconPath(key) {
+  return SOURCE_PRESETS.some((preset) => preset.key === key) ? `${PRESET_PREFIX}${key}` : null;
+}
+
+export function iconFileError(file) {
+  if (!file || typeof file.size !== "number" || file.size === 0) return "Logo dosyası seçin.";
+  if (!ICON_TYPES.includes(file.type)) return "Logo PNG ya da WebP olmalı.";
+  if (file.size > MAX_ICON_BYTES) return "Logo 512 KB'tan büyük olamaz.";
+  return null;
+}
+
+// name: the source's name (decides the letter mark when no logo is chosen); iconPath: referral_sources.icon_path;
+// storageBase: the public URL of the source-icons bucket. Returns { tone, mark, src }; src is null for a letter mark.
+export function referralIcon(name, iconPath = null, storageBase = "") {
   const match = SOURCE_ICONS.find(([pattern]) => pattern.test(name ?? ""));
-  return match ? { tone: match[1], mark: match[2] } : { tone: "generic", mark: "↗" };
+  const mark = match ? { tone: match[1], mark: match[2] } : { tone: "generic", mark: "↗" };
+  if (!iconPath) return { ...mark, src: null };
+  if (iconPath.startsWith(PRESET_PREFIX)) {
+    const key = iconPath.slice(PRESET_PREFIX.length);
+    return { ...mark, src: SOURCE_PRESETS.some((preset) => preset.key === key) ? `/source-icons/${key}.svg` : null };
+  }
+  return { ...mark, src: `${storageBase}/${iconPath.split("/").map(encodeURIComponent).join("/")}` };
 }

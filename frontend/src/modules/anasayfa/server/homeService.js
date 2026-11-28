@@ -1,10 +1,13 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { todayInClinic, formatDate } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
+import { summarizeDevices } from "@/lib/devices";
 import * as repo from "./homeRepository";
 import { lastDownloadAt } from "@/modules/ayarlar/server/backupRepository";
 import { isOffsiteDue } from "@/modules/ayarlar/backupRules";
 import { ValidationError } from "./errors";
+import { listSoldItems } from "@/modules/satis/server/soldService";
 import {
   FOLLOW_UPS,
   addDays,
@@ -13,11 +16,13 @@ import {
   daysBetween,
   fillMonths,
   isSgkInvoiceWindow,
-  isTrackingExempt,
   lastMonths,
   needsFollowUp,
+  needsMaintenanceContact,
   paymentShares,
   referralIcon,
+  presetIconPath,
+  iconFileError,
   warrantyState,
 } from "../homeRules";
 
@@ -88,14 +93,14 @@ async function getSuggestions({ today, now, canSeeMoney, isAdmin }) {
     warrantyFrom: addDays(today, -60),
     warrantyTo: addDays(today, 45),
   };
-  const [maintenance, candidates, stock, webRequests, unmarked, trackingRows, backupSettings, lastRun, lastSuccess, links, sgk] =
+  const [maintenance, candidates, stock, webRequests, unmarked, soldItems, backupSettings, lastRun, lastSuccess, links, sgk] =
     await Promise.all([
       repo.listMaintenanceDue(),
       repo.listFollowUpCandidates(followWindow),
       repo.listStockAlerts(),
       repo.countNewWebRequests(),
       repo.countUnmarkedAppointments(clinicDayStart(today), now.toISOString()),
-      repo.listUnitsMissingTracking(),
+      listSoldItems(),
       repo.getBackupSettings(),
       repo.getLastBackupRun(null),
       repo.getLastBackupRun("succeeded"),
@@ -116,9 +121,8 @@ async function getSuggestions({ today, now, canSeeMoney, isAdmin }) {
 
   const list = [];
 
-  // Maintenance: the device sale must be under 5 years old (plan 3.7).
   const fiveYearsAgo = addDays(today, -5 * 365);
-  const dueMaintenance = maintenance.filter((patient) => !patient.adaptation_start || patient.adaptation_start >= fiveYearsAgo);
+  const dueMaintenance = maintenance.filter((patient) => needsMaintenanceContact(patient, fiveYearsAgo));
   if (dueMaintenance.length) {
     list.push({
       id: "maintenance",
@@ -127,10 +131,10 @@ async function getSuggestions({ today, now, canSeeMoney, isAdmin }) {
       kind: "Hasta takibi",
       title: `${dueMaintenance.length} hasta için cihaz bakım iletişimi`,
       detail: "Bakım aralığı dolan aktif cihaz kullanıcıları. Mesajı siz gönderirsiniz; kayıtlar kendiliğinden değişmez.",
-      rule: "Koşul: Son \"Geldi\" randevusundan, son bakım iletişiminden ya da cihaz satışından bu yana bakım aralığı geçti.",
+      rule: "Koşul: Son \"Geldi\" randevusundan, son bakım iletişiminden ya da cihaz satışından bu yana bakım aralığı geçti ve bekleyen randevusu yok.",
       patients: dueMaintenance.map((patient) => ({
         ...patientRow(patient),
-        note: `Bakım iletişimi zamanı${patient.devices ? ` · ${patient.devices}` : ""}`,
+        note: `Bakım iletişimi zamanı${patient.devices ? ` · ${summarizeDevices(patient.devices)}` : ""}`,
         whatsappText: `Merhaba ${firstName(patient.full_name)}, Şelale İşitme'den yazıyoruz. Cihazınızın periyodik bakım zamanı geldi; size uygun bir gün için randevu oluşturalım mı?`,
       })),
       action: { href: "/hastalar", label: "Hastalar →" },
@@ -168,7 +172,8 @@ async function getSuggestions({ today, now, canSeeMoney, isAdmin }) {
     });
   }
 
-  const tracking = trackingRows.filter((unit) => !isTrackingExempt(unit.products?.brands?.name));
+  // Same list and rule as Stok > Satılan ürünler ("Eksik bilgi"), so the count here matches the badges there.
+  const tracking = soldItems.filter((item) => item.missing.length);
   if (tracking.length) {
     list.push({
       id: "tracking",
@@ -178,13 +183,10 @@ async function getSuggestions({ today, now, canSeeMoney, isAdmin }) {
       title: `${tracking.length} satılan üründe takip bilgisi eksik`,
       detail: tracking
         .slice(0, 3)
-        .map((unit) => {
-          const missing = [!unit.production_date && "ÜRT tarihi", !unit.wsa_code && "WSA kodu"].filter(Boolean).join(" ve ");
-          return `${unit.products?.brands?.name ?? ""} ${unit.products?.name ?? ""}${unit.serial_no ? ` · ${unit.serial_no}` : ""}: ${missing}`;
-        })
+        .map((item) => `${item.product}${item.serial ? ` · ${item.serial}` : ""}: ${item.missing.join(", ")}`)
         .join(" · ") + (tracking.length > 3 ? ` · +${tracking.length - 3} ürün` : ""),
-      rule: "Koşul: Satılan cihaz ya da şarj cihazında üretim tarihi veya WSA kodu boş (Coselgi hariç).",
-      action: { href: "/stok", label: "Stoğu aç →" },
+      rule: "Koşul: Satılan cihaz ya da receiver'da ÜTS no, üretim tarihi veya WSA kodu boş (Coselgi'de yalnızca ÜTS no; iade edilenler ve panel öncesi satışlar hariç).",
+      action: { href: "/stok?sekme=satilan", label: "Satılan ürünleri aç →" },
     });
   }
 
@@ -230,7 +232,7 @@ async function getSuggestions({ today, now, canSeeMoney, isAdmin }) {
       rule: "Koşul: Cihaz satışından 6–14 gün geçti ve satıştan sonraki ilk 15 günde iptal edilmemiş randevu yok.",
       patients: firstCheck.map((patient) => ({
         ...patientRow(patient),
-        note: `${daysBetween(patient.adaptation_start, today)} gündür cihaz kullanıyor${patient.devices ? ` · ${patient.devices}` : ""}`,
+        note: `${daysBetween(patient.adaptation_start, today)} gündür cihaz kullanıyor${patient.devices ? ` · ${summarizeDevices(patient.devices)}` : ""}`,
         bookAppointment: true,
       })),
       action: { href: "/hastalar", label: "Hasta kartlarını aç →" },
@@ -248,7 +250,7 @@ async function getSuggestions({ today, now, canSeeMoney, isAdmin }) {
       rule: "Koşul: Cihaz satışından 38–52 gün geçti ve 20.–55. günler arasında iptal edilmemiş randevu yok.",
       patients: fortyFive.map((patient) => ({
         ...patientRow(patient),
-        note: `${daysBetween(patient.adaptation_start, today)} günlük adaptasyon süreci${patient.devices ? ` · ${patient.devices}` : ""}`,
+        note: `${daysBetween(patient.adaptation_start, today)} günlük adaptasyon süreci${patient.devices ? ` · ${summarizeDevices(patient.devices)}` : ""}`,
         bookAppointment: true,
       })),
       action: { href: "/hastalar", label: "Hasta kartlarını aç →" },
@@ -288,7 +290,7 @@ async function getSuggestions({ today, now, canSeeMoney, isAdmin }) {
       rule: "Koşul: Garanti son 60 gün içinde bitti.",
       patients: ended.map(({ patient, state }) => ({
         ...patientRow(patient),
-        note: `Garanti ${state.days} gün önce bitti${patient.devices ? ` · ${patient.devices}` : ""}`,
+        note: `Garanti ${state.days} gün önce bitti${patient.devices ? ` · ${summarizeDevices(patient.devices)}` : ""}`,
       })),
       action: { href: "/hastalar", label: "Hastaları aç →" },
     });
@@ -364,6 +366,9 @@ function invoiceLinks(links) {
 
 // ---- Referral sources -----------------------------------------------------------------------------------
 
+// Public address of the source-icons bucket (008: anyone may read it), where uploaded logos live.
+const ICON_BASE = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/source-icons`;
+
 async function getReferralTable() {
   const [sources, countRows] = await Promise.all([repo.listReferralSources(), repo.referralCounts()]);
   const counts = new Map(
@@ -374,7 +379,7 @@ async function getReferralTable() {
     id: source.id,
     name: source.name,
     visible: source.visible,
-    icon: referralIcon(source.name),
+    icon: referralIcon(source.name, source.icon_path, ICON_BASE),
     ...(counts.get(source.id) ?? empty),
   }));
   const shown = rows.filter((row) => row.visible);
@@ -389,6 +394,8 @@ export async function getSoldItems() {
     id: row.sale_item_id,
     date: row.sale_date,
     title: row.device?.trim() ? row.device : row.operation,
+    // Goods (a stock unit) open in Stok > Satılan ürünler, framed in blue; services are not listed there.
+    href: row.device?.trim() ? `/stok?sekme=satilan&ac=${row.sale_item_id}#sold-${row.sale_item_id}` : null,
     serialNo: row.serial_no,
     amount: Number(row.net_value) || 0,
     refunded: row.refunded,
@@ -417,12 +424,38 @@ export async function setReferralVisibility(changes) {
   }
 }
 
-export async function addReferralSource(name) {
+// Same rule as the unique index referral_sources_name_key: lower(btrim(name)).
+function sameSourceName(a, b) {
+  return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+}
+
+// input: { name, preset, file }: the logo is a drawn preset ("youtube") or an uploaded PNG/WebP, never both missing.
+export async function addReferralSource({ name, preset, file } = {}) {
   const clean = String(name ?? "").trim().replace(/\s+/g, " ");
   if (!clean) throw new ValidationError("Kaynak adını yazın.");
   if (clean.length > 40) throw new ValidationError("Kaynak adı en fazla 40 karakter olabilir.");
-  const sortOrder = (await repo.maxReferralSortOrder()) + 1;
-  return repo.insertReferralSource(clean, sortOrder);
+  const hasFile = file && typeof file === "object" && file.size > 0;
+  const presetPath = hasFile ? null : presetIconPath(String(preset ?? ""));
+  if (!hasFile && !presetPath) throw new ValidationError("Kaynağı eklemeden önce bir simge seçin ya da logo yükleyin.");
+  if (hasFile) {
+    const problem = iconFileError(file);
+    if (problem) throw new ValidationError(problem);
+  }
+  // "Kaldır" only hides a source (old appointments keep it), so adding the same name again brings that one back
+  // instead of hitting the unique name index.
+  const existing = (await repo.listAllReferralSourceNames()).find((row) => sameSourceName(row.name, clean));
+  if (existing?.active) throw new ValidationError("Bu kaynak zaten listede.");
+
+  const iconPath = hasFile ? `${randomUUID()}.${file.type === "image/png" ? "png" : "webp"}` : presetPath;
+  if (hasFile) await repo.uploadSourceIcon(iconPath, file);
+  try {
+    if (existing) return await repo.reactivateReferralSource(existing.id, clean, iconPath);
+    return await repo.insertReferralSource(clean, (await repo.maxReferralSortOrder()) + 1, iconPath);
+  } catch (error) {
+    // Without its row nobody points at the file, so it must not stay in Storage.
+    if (hasFile) await repo.removeSourceIcon(iconPath).catch((removeError) => console.error(removeError));
+    throw error;
+  }
 }
 
 // Removing hides the source from the list and the pickers; old appointments keep their source.
