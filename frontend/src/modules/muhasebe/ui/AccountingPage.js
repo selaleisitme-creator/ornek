@@ -1,10 +1,12 @@
 import LedgerTable from "./LedgerTable";
+import LedgerSearchInput from "./LedgerSearchInput";
 import { Suspense } from "react";
 import Link from "next/link";
 import Form from "next/form";
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { getStaffProfile } from "@/lib/auth";
-import { createClient } from "@/lib/supabase/server";
+import { getAccountingView } from "../server/accountingService";
+import { filters, pageSize } from "../accountingRules";
 import { formatMoney } from "@/lib/money";
 import AccountingForms from "./AccountingForms";
 import "./accounting.css";
@@ -16,7 +18,6 @@ const columns = [
   ["payment_label", "Ödeme"], ["entry_date", "Tarih"], ["running_total", "Kasa toplamı"],
   ["description", "Açıklama"],
 ];
-const pageSize = 50;
 
 export default function AccountingPage({ searchParams }) {
   return <Suspense fallback={<p role="status">Muhasebe yükleniyor…</p>}><AccountingContent searchParams={searchParams} /></Suspense>;
@@ -25,59 +26,35 @@ export default function AccountingPage({ searchParams }) {
 async function AccountingContent({ searchParams }) {
   if (!(await getStaffProfile())?.canViewAccounting) redirect("/anasayfa");
 
-  const query = await searchParams;
-  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Istanbul" }).format(new Date());
-  const db = await createClient();
-  const { data: firstEntry, error: firstEntryError } = await db.from("ledger_entries")
-    .select("entry_date").order("entry_date", { nullsFirst: false }).limit(1).maybeSingle();
-  if (firstEntryError) return <p role="alert">Dönem bilgisi yüklenemedi. Sayfayı yenileyin.</p>;
-
-  const currentMonth = today.slice(0, 7);
-  const currentYear = Number(today.slice(0, 4));
-  const firstYear = Number(firstEntry?.entry_date?.slice(0, 4) ?? currentYear);
-  const minYear = Math.min(firstYear, currentYear);
-  const period = typeof query?.year === "string" && typeof query?.periodMonth === "string"
-    ? query.year + "-" + query.periodMonth
-    : query?.month;
-  const month = typeof period === "string" && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(period) && Number(period.slice(0, 4)) >= minYear
-    ? period : currentMonth;
-  const rawPage = Number(query?.page);
-  const page = Number.isSafeInteger(rawPage) && rawPage > 0 && rawPage <= 100000 ? rawPage : 1;
+  let view;
+  try {
+    view = await getAccountingView(await searchParams, columns.map(([field]) => field).join(","));
+  } catch (error) {
+    unstable_rethrow(error);
+    console.error(error);
+    return <section className="accounting"><h1>Muhasebe</h1><p role="alert">Muhasebe verileri yüklenemedi. Sayfayı yenileyin.</p></section>;
+  }
+  const { month, currentMonth, currentYear, minYear, page, filter, search, today,
+    ledger, summary, payments, methods, categories, templates } = view;
   const offset = (page - 1) * pageSize;
-  const monthDate = month + "-01";
-
-
-  const filters = [["all", "Tümü"], ["income", "Gelir"], ["expense", "Gider"]];
-  const filter = filters.some(([key]) => key === query?.filter) ? query.filter : "all";
-  const search = typeof query?.q === "string" ? query.q.trim().slice(0, 100) : "";
+  const [year, monthNumber] = month.split("-").map(Number);
+  const periodLabel = new Intl.DateTimeFormat("tr-TR", {
+    month: "long", year: "numeric", timeZone: "UTC",
+  }).format(new Date(Date.UTC(year, monthNumber - 1, 1)));
+  function adjacentMonth(step) {
+    const date = new Date(Date.UTC(year, monthNumber - 1 + step, 1));
+    const nextMonth = date.toISOString().slice(0, 7);
+    return "/muhasebe?" + new URLSearchParams({ month: nextMonth, filter, q: search });
+  }
   function href(nextFilter, nextPage = 1) {
     return "/muhasebe?" + new URLSearchParams({ month, filter: nextFilter, q: search, page: String(nextPage) });
   }
-  let rows = db.from("ledger_entries").select("source,source_id," + columns.map(([field]) => field).join(","),
-      { count: "exact" }).eq("month", monthDate).order("entry_date", { ascending: false })
-      .order("source").order("source_id");
-  if (filter !== "all") rows = rows.eq("income_expense", filter === "income" ? "GELİR" : "GİDER");
-  if (search) {
-    const pattern = `"%${search.replace(/["\\%_*]/g, (char) => "\\\\" + char)}%"`;
-    rows = rows.or(`description.ilike.${pattern},payment_label.ilike.${pattern}`);
-  }
-  const responses = await Promise.all([
-    rows.range(offset, offset + pageSize - 1),
-    db.from("ledger_monthly").select("total_income,total_expense,net_cash").eq("month", monthDate).maybeSingle(),
-    db.from("ledger_payment_totals").select("payment_label,total_income,total_expense").eq("month", monthDate),
-    db.from("payment_methods").select("code,name").order("sort_order"),
-    db.from("expense_categories").select("id,name").eq("active", true).order("name"),
-    db.from("expense_templates").select("id,name,amount,payment_method,expense_category_id,note").eq("active", true).order("name"),
-  ]);
-  if (responses.some(({ error }) => error)) {
-    return <section className="accounting"><h1>Muhasebe</h1><p role="alert">Muhasebe verileri yüklenemedi. Sayfayı yenileyin.</p></section>;
-  }
-  const [ledger, { data: summary }, { data: payments }, { data: methods },
-    { data: categories }, { data: templates }] = responses;
 
   return <section className="accounting wrap">
     <header className="top"><div><span className="eyebrow">ŞELALE İŞİTME · KASA TAKİBİ</span><h1>Muhasebe</h1><p className="sub">Satış gelirlerini izleyin, dış gelir ve gider kayıtlarını ekleyin.</p></div>
       <Form action="/muhasebe" scroll={false} className="accounting-period">
+        <input type="hidden" name="filter" value={filter} />
+        <input type="hidden" name="q" value={search} />
         <div>
           <div>Dönem</div>
           <div style={{ display: "flex", gap: 6 }}>
@@ -115,10 +92,20 @@ async function AccountingContent({ searchParams }) {
     <article className="ledger">
       <div className="ledger-head"><div><h2>Kasa defteri</h2><p>Satışlar otomatik gelir olarak eklenir. Kayıt tarihi otomatik tutulur.</p></div><Form action="/muhasebe" scroll={false}>
         <input type="hidden" name="month" value={month} /><input type="hidden" name="filter" value={filter} />
-        <input key={search} className="search" type="search" name="q" defaultValue={search} placeholder="Açıklama veya ödeme ara" aria-label="Açıklama veya ödeme ara" />
-        <button className="accounting-search-submit" aria-label="Ara">Ara</button>
+        <LedgerSearchInput key={search} search={search} />
+        <button type="submit" className="btn">Ara</button>
       </Form></div>
-      {ledger.data.length ? <LedgerTable columns={columns} rows={ledger.data} /> : <p>Bu sayfada gösterilecek kayıt yok.</p>}
+      <nav aria-label="Kasa defteri dönemi" style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 12 }}>
+        {(year > minYear || monthNumber > 1)
+          ? <Link className="btn" href={adjacentMonth(-1)} scroll={false} aria-label="Önceki ay">‹</Link>
+          : <button className="btn" type="button" disabled aria-label="Önceki ay">‹</button>}
+        <strong>{periodLabel}</strong>
+        {month < `${Math.max(year, currentYear)}-12`
+          ? <Link className="btn" href={adjacentMonth(1)} scroll={false} aria-label="Sonraki ay">›</Link>
+          : <button className="btn" type="button" disabled aria-label="Sonraki ay">›</button>}
+      </nav>
+      {ledger.data.length ? <LedgerTable key={month} columns={columns} rows={ledger.data} search={search}
+        methods={methods} categories={categories} /> : <p>Bu sayfada gösterilecek kayıt yok.</p>}
       <nav aria-label="Kasa defteri sayfaları">
         {page > 1 && <Link href={href(filter, page - 1)} scroll={false}>Önceki</Link>}
         <span>{ledger.count ?? 0} kayıt</span>

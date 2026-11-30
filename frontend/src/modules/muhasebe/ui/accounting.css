@@ -488,9 +488,28 @@
 :where(.accounting) .ledger-compact td button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font: inherit; color: #234a91; border: 0; background: transparent; padding: 0; cursor: pointer; }
 
 .accounting .ledger .ledger-compact .ledger-detail > td {
-  background: #edf4fc;
+  background: #fff;
   white-space: normal;
-  padding: 14px;
+  padding: 0 18px 12px;
+}
+.accounting .ledger-compact .ledger-record.ledger-expense {
+  background: #fff0ee;
+  color: #942f2a;
+}
+.accounting .ledger-compact .ledger-open > td {
+  background: #edf4fc;
+  font-weight: 600;
+}
+.accounting .ledger-compact .ledger-open.ledger-expense > td {
+  background: #fff0ee;
+}
+.accounting .ledger-detail-panel {
+  padding: 14px 16px;
+  border-radius: 0 0 10px 10px;
+  background: #f3f7fd;
+}
+.accounting .ledger-expense .ledger-detail-panel {
+  background: #fff6f4;
 }
 .accounting .ledger-detail dl {
   display: grid;
@@ -553,16 +572,20 @@
 }
 .accounting .accounting-dialog:has(> .template-box) {
   width: min(560px, calc(100% - 32px));
-  padding: clamp(16px, 4vw, 26px);
+  box-sizing: border-box;
+  max-height: calc(100dvh - 20px);
+  padding: 14px 20px 0;
   box-shadow: 0 24px 75px rgba(16, 37, 54, .2);
 }
 
 .accounting .accounting-dialog:has(> .template-box) > p {
-  margin-bottom: 16px;
+  margin-bottom: 8px;
 }
 
+.accounting .accounting-dialog > .template-box { padding: 8px 10px; margin-bottom: 6px; }
+
 .accounting .accounting-dialog > .template-box .accounting-template {
-  margin-top: 8px;
+  margin-top: 4px;
   padding: 6px 8px;
   border: 1px solid #dbe5ed;
   border-radius: 9px;
@@ -570,8 +593,9 @@
 }
 
 .accounting .accounting-dialog:has(> .template-box) > form {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px 10px;
+  margin-top: 6px;
 }
 
 .accounting .accounting-dialog:has(> .template-box) > form > :not(label),
@@ -582,14 +606,14 @@
 .accounting .accounting-dialog:has(> .template-box) label {
   display: grid;
   align-content: start;
-  gap: 5px;
+  gap: 3px;
   color: #52677b;
   font-weight: 600;
 }
 
 .accounting .accounting-dialog:has(> .template-box) label > :is(input, select, textarea) {
-  min-height: 40px;
-  padding: 8px 10px;
+  min-height: 34px;
+  padding: 5px 8px;
   border: 1px solid #cbd9e2;
   border-radius: 8px;
   background: #fff;
@@ -599,13 +623,16 @@
 }
 
 .accounting .accounting-dialog:has(> .template-box) textarea {
-  min-height: 64px;
+  min-height: 44px;
   resize: vertical;
 }
 
 .accounting .accounting-dialog:has(> .template-box) .dialog-actions {
+  position: sticky;
+  bottom: 0;
+  background: #fff;
   margin-top: 0;
-  padding-top: 12px;
+  padding-block: 8px;
   border-top: 1px solid #dbe5ed;
 }
 
@@ -640,4 +667,96 @@
 .accounting .accounting-period a.btn:focus-visible {
   outline: 2px solid #234a91;
   outline-offset: 2px;
+}
+.accounting .ledger-edited { display: block; color: #075985; background: #e0f2fe; font-weight: 600; }
+
+.accounting .ledger-history {
+  margin-block: 12px;
+  padding: 12px 14px;
+  border: 1px solid #d9c49b;
+  border-radius: 8px;
+  background: #fffaf0;
+}
+.accounting .ledger-history > dl { margin-block: 8px 0; }
+.accounting .ledger-history-note { grid-column: 1 / -1; min-width: 0; }
+.accounting .ledger-history-note dd {
+  max-height: 76px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: 6px 10px;
+  border: 1px solid #d9c49b;
+  border-radius: 6px;
+  background: #fff;
+}
+.accounting .ledger-history > dl + dl {
+  padding-top: 10px;
+  border-top: 1px solid #e8dbc0;
+}
+
+.accounting .ledger-edit-form {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid #c6d4e5;
+  border-radius: 10px;
+  background: #fff;
+  white-space: normal;
+}
+.accounting .ledger-edit-form h3 { margin: 0 0 12px; font-size: 16px; }
+.accounting .ledger-edit-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.accounting .ledger-edit-form label {
+  display: grid;
+  gap: 5px;
+  font-weight: 600;
+}
+.accounting .ledger-edit-form :is(input, select, textarea) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #bccde0;
+  border-radius: 7px;
+  background: #fff;
+  color: #152d4c;
+  font: inherit;
+  font-weight: 400;
+}
+.accounting .ledger-edit-form textarea { min-height: 70px; resize: vertical; }
+.accounting .ledger-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.accounting :is(.dialog-actions, .ledger-edit-actions):has(.accounting-save-error) {
+  flex-wrap: wrap;
+}
+.accounting .accounting-save-error {
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid #edb4ab;
+  border-radius: 6px;
+  background: #fff0ee;
+  color: #942f2a;
+  font-weight: 600;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .accounting .accounting-save-error { animation: accounting-error-emphasis 550ms ease-out; }
+}
+@keyframes accounting-error-emphasis {
+  from { background: #ffd0c8; }
+  to { background: #fff0ee; }
+}
+.accounting .ledger-edit-actions .btn {
+  padding: 8px 14px;
+  border: 1px solid #bccde0;
+  border-radius: 7px;
+  font-weight: 600;
 }
