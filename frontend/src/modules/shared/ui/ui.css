@@ -101,6 +101,16 @@
 .ui-toast-success { background: var(--ui-ok); }
 .ui-toast-error { background: var(--ui-danger); }
 .ui-toast-info { background: var(--ui-blue); }
+.ui-toasts:empty { display: none; }
+.ui-toasts:has(.ui-toast-appointment) { z-index: 100000; }
+.ui-toast-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.ui-toast-actions button,
+.ui-toast-actions a {
+  color: inherit; background: transparent; border: 1px solid rgb(255 255 255 / 65%);
+  border-radius: 7px; padding: 5px 9px; font: inherit; font-size: 13px; cursor: pointer; text-decoration: none;
+}
+.ui-toast-actions button:hover, .ui-toast-actions a:hover { background: rgb(255 255 255 / 16%); }
+.ui-toast-actions .ui-toast-close { border-color: transparent; margin-left: auto; padding: 0 8px; font-size: 19px; }
 
 /* ---------- Table ---------- */
 .ui-table-wrap { overflow-x: auto; border: 1px solid var(--ui-line); border-radius: 14px; background: #fff; }

@@ -14,17 +14,17 @@ const TOP = 16;
 const BOTTOM = 174;
 const PLOT_HEIGHT = BOTTOM - TOP;
 
-export default function BarChart({ bars, series, formatValue, title, axisUnit = 1, axisLabel }) {
+export default function BarChart({ bars, series, formatValue, title, axisUnit = 1, axisLabel, monthlyTotalLabel, wholeTicks }) {
   const max = Math.max(0, ...bars.flatMap((bar) => bar.values));
   // Scaled in axis units, so an empty money chart reads 0–4 (thousand) instead of five zeros.
-  const scale = chartScale(max / axisUnit);
+  const scale = chartScale(max / axisUnit, { wholeTicks });
   const slot = (RIGHT - LEFT) / bars.length;
   const paired = series.length > 1;
   const width = paired ? 19.67 : 24;
   const y = (value) => BOTTOM - (value / (scale.max * axisUnit)) * PLOT_HEIGHT;
 
   return (
-    <svg viewBox="0 0 360 200" width="100%" role="img" aria-label={title} className="home-chart">
+    <svg viewBox={`0 0 360 ${monthlyTotalLabel ? 216 : 200}`} width="100%" role="img" aria-label={title} className="home-chart">
       {axisLabel && (
         <text x={LEFT - 5} y="7" fontSize="8" textAnchor="end" fill="#6c7a89">
           {axisLabel}
@@ -67,6 +67,11 @@ export default function BarChart({ bars, series, formatValue, title, axisUnit = 
             <text x={center + 1} y="192" fontSize="11" textAnchor="middle" fill="#6c7a89">
               {bar.label}
             </text>
+            {monthlyTotalLabel && (
+              <text x={center + 1} y="207" fontSize="10" fontWeight="700" textAnchor="middle" fill="#244D9C">
+                {formatAxis(bar.values.reduce((sum, value) => sum + value, 0))} {monthlyTotalLabel}
+              </text>
+            )}
           </g>
         );
       })}

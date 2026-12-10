@@ -3,6 +3,10 @@
 // message; the original is only logged on the server, never shown, so table names do not leak.
 
 const KNOWN = [
+  [/appointment_undo_expired/i, "Geri alma süresi doldu."],
+  [/appointment_undo_conflict/i, "Randevu veya talep değişti ya da süresi doldu. Sayfayı yenileyin."],
+  [/appointment_undo_linked_records/i, "Bu kayıt başka bir işleme bağlandığı için geri alınamıyor."],
+  [/appointment_request_resolved/i, "Talep daha önce yanıtlanmış."],
   // remove_stock_units (010); listed before the general "not in stock" sentence below.
   [/not in stock; nothing was removed/i, "Seçilen birimlerden bazıları artık stokta değil; hiçbiri silinmedi. Sayfayı yenileyin."],
   [/no units to remove/i, "Silinecek birimleri seçin."],
@@ -80,6 +84,12 @@ const KNOWN = [
   [/roles, access or permissions/i, "Rol ve izinleri yalnızca yönetici değiştirebilir."],
   [/auto sign-out time/i, "Otomatik çıkış süresini yalnızca yönetici değiştirebilir."],
   [/existing national ID/i, "Kayıtlı bir TC numarasını yalnızca TC izni olan değiştirebilir."],
+  [/appointment_person_day_conflict/i, "Bu kişinin aynı gün için zaten randevusu veya bekleyen talebi var."],
+  [/appointment_change_stale/i, "Bu talep güncellendi veya süresi doldu. Listeyi yenileyip tekrar kontrol edin."],
+  [/appointment_change_invalid/i, "Randevu için geçerli ve ileri tarihli bir saat seçin."],
+  [/appointment_requests_slot_unique/i, "Bu saatte başka bir randevu talebi var. Mevcut randevu saati korunuyor."],
+  [/appointment_request_expired/i, "Talebin saati geçtiği için randevu onaylanamadı."],
+  [/Appointment request is already resolved/i, "Talep daha önce sonuçlandı. Listeyi yenileyin."],
   [/appointments_no_overlap|conflicting key value/i, "Bu saatte başka bir randevu var."],
   [/appointments_duration/i, "Randevu süresi 15 ile 90 dakika arasında olmalı."],
   [/sales_customer_only_without_patient/i, "Hasta seçiliyken ayrıca müşteri adı yazılamaz."],
@@ -98,6 +108,14 @@ const BY_CODE = {
 export function toUserMessage(error) {
   if (!error) return null;
   const message = error.message ?? String(error);
+  if (message === "appointment_person_day_conflict") {
+    const slot = /^(confirmed|pending) (\d{2}\.\d{2}\.\d{4}) (\d{2}:\d{2})$/.exec(error.details ?? "");
+    if (slot) {
+      const [, status, date, time] = slot;
+      const booking = status === "pending" ? "bekleyen randevu talebi" : "randevu";
+      return `Bu numaraya ${date} saat ${time} için zaten ${booking} kayıtlı.`;
+    }
+  }
   for (const [pattern, text] of KNOWN) {
     if (pattern.test(message)) return text;
   }

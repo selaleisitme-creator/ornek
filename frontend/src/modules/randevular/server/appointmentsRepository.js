@@ -11,8 +11,11 @@ const APPOINTMENT_COLUMNS = `
   referral_source_id, request_id, notes,
   patients(id, patient_no, full_name, phone, birth_date, address, record_type, referral_source_id),
   appointment_kinds(id, key, name),
-  referral_sources(id, name)
+  referral_sources(id, name),
+  appointment_requests(customer_cancelled_at, appointment_referral_links(referral_sources(name))),
+  whatsapp_contacts:patient_contacts(contacted_at)
 `;
+const PATIENT_COLUMNS = "id, patient_no, full_name, phone, birth_date, address, record_type, referral_source_id";
 
 export async function listAppointments(startIso, endIso) {
   const supabase = await createClient();
@@ -22,8 +25,43 @@ export async function listAppointments(startIso, endIso) {
       .select(APPOINTMENT_COLUMNS)
       .gte("starts_at", startIso)
       .lt("starts_at", endIso)
+      .eq("whatsapp_contacts.channel", "whatsapp")
+      .order("contacted_at", { referencedTable: "whatsapp_contacts", ascending: false })
+      .limit(1, { referencedTable: "whatsapp_contacts" })
       .order("starts_at")
   );
+}
+
+export async function findBookedDate(boundary, direction) {
+  const supabase = await createClient();
+  const query = supabase.from("appointments").select("starts_at").neq("status", "cancelled");
+  const fromDay = direction === "forward" ? query.gte("starts_at", boundary) : query.lt("starts_at", boundary);
+  const [appointment] = check(await fromDay
+    .order("starts_at", { ascending: direction === "forward" })
+    .limit(1));
+  return appointment?.starts_at ?? null;
+}
+
+export async function getPatient(id) {
+  const supabase = await createClient();
+  const [patient] = check(await supabase.from("patients")
+    .select(PATIENT_COLUMNS)
+    .eq("id", id)
+    .eq("active", true)
+    .limit(1));
+  return patient ?? null;
+}
+
+export async function getPatientFormContext({ patientId, name, phone, appointmentId, requestId, date }) {
+  const supabase = await createClient();
+  return check(await supabase.rpc("get_appointment_form_context", {
+    p_patient_id: patientId,
+    p_full_name: name,
+    p_phone: phone,
+    p_appointment_id: appointmentId,
+    p_request_id: requestId,
+    p_booking_date: date,
+  }));
 }
 
 export async function listPatientOverviews(patientIds) {
@@ -63,21 +101,56 @@ export async function listReferralSources() {
 
 export async function listOpenRequests() {
   const supabase = await createClient();
-  return check(
-    await supabase
-      .from("appointment_requests")
-      .select("id, full_name, phone, email, appointment_date, appointment_time, status")
+  const fields = "id, full_name, phone, appointment_date, appointment_time, requested_at";
+  const [pending, changes] = await Promise.all([
+    supabase.from("appointment_request_queue").select(fields)
       .eq("status", "new")
-      .order("appointment_date")
-      .order("appointment_time")
-  );
+      .is("customer_cancelled_at", null)
+      .gt("requested_at", new Date().toISOString())
+      .order("requested_at"),
+    supabase.rpc("list_website_appointment_changes"),
+  ]);
+  const proposals = check(changes);
+  const byRequest = new Map(proposals.map((proposal) => [proposal.request_id, proposal]));
+  return [
+    ...check(pending).map((request) => ({ ...request, change: byRequest.get(request.id) ?? null })),
+    ...proposals.filter((proposal) => proposal.appointment_id).map((proposal) => ({
+      id: proposal.request_id, full_name: proposal.full_name, phone: proposal.phone,
+      requested_at: proposal.proposed_starts_at, change: proposal,
+    })),
+  ];
+}
+
+export async function reviewWebsiteAppointment(requestId, changeId, approve, tokenHash, input = null) {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("review_website_appointment", {
+    p_request_id: requestId, p_change_id: changeId, p_approve: approve, p_token_hash: tokenHash, p_input: input,
+  });
+  if (error) throw error;
+  return data;
+}
+
+export async function rejectWebsiteAppointment(requestId, changeId, reason) {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("reject_website_appointment", {
+    p_request_id: requestId, p_change_id: changeId, p_reason: reason,
+  });
+  if (error) throw error;
+  return data;
+}
+
+export async function issueWebsiteManagementLink(appointmentId, tokenHash) {
+  const supabase = await createClient();
+  return check(await supabase.rpc("issue_website_appointment_management_link", {
+    p_appointment_id: appointmentId, p_token_hash: tokenHash,
+  }));
 }
 
 export async function searchPatients(term, digits) {
   const supabase = await createClient();
   const byName = await supabase
     .from("patients")
-    .select("id, patient_no, full_name, phone, birth_date, address, record_type, referral_source_id")
+    .select(PATIENT_COLUMNS)
     .eq("active", true)
     .ilike("full_name", `%${term}%`)
     .order("full_name")
@@ -88,7 +161,7 @@ export async function searchPatients(term, digits) {
   if (digits.length >= 3) {
     byPhone = await supabase
       .from("patients")
-      .select("id, patient_no, full_name, phone, birth_date, address, record_type, referral_source_id")
+      .select(PATIENT_COLUMNS)
       .eq("active", true)
       .ilike("phone", `%${digits}%`)
       .order("full_name")
@@ -110,76 +183,17 @@ export async function searchPatients(term, digits) {
   return unique.map((patient) => ({ ...patient, overview: details.get(patient.id) ?? null }));
 }
 
-export async function saveAppointment(input) {
+export async function applyAppointmentAction(action, input) {
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("save_appointment", {
-    p_appointment_id: input.appointmentId,
-    p_patient_id: input.patientId,
-    p_patient_name: input.patientName,
-    p_patient_phone: input.patientPhone,
-    p_kind_id: input.kindId,
-    p_starts_at: input.startsAt,
-    p_duration_minutes: input.durationMinutes,
-    p_status: input.status,
-    p_referral_source_id: input.referralSourceId,
-    p_notes: input.notes,
-  });
+  const { data, error } = await supabase.rpc("apply_appointment_action", { p_action: action, p_input: input });
   if (error) throw error;
   return data;
 }
 
-export async function updateAppointmentStatus(id, status, cancelledAt) {
+export async function undoAppointmentAction(id) {
   const supabase = await createClient();
-  let query = supabase
-    .from("appointments")
-    .update({
-      status,
-      cancelled_at: status === "cancelled" ? cancelledAt : null,
-    });
-  query = query.eq("id", id);
-  if (status !== "cancelled") query = query.neq("status", "cancelled");
-  const { data, error } = await query
-    .select("id, status, cancelled_at")
-    .maybeSingle();
+  const { error } = await supabase.rpc("undo_appointment_action", { p_undo_id: id });
   if (error) throw error;
-  if (!data) {
-    const validation = new Error(
-      status === "cancelled" ? "Randevu bulunamadı." : "İptal edilmiş randevuda katılım işlemi yapılamaz."
-    );
-    validation.name = "ValidationError";
-    throw validation;
-  }
-  return data;
-}
-
-export async function convertRequest(input) {
-  const supabase = await createClient();
-  const { data, error } = await supabase.rpc("convert_appointment_request", {
-    p_request_id: input.requestId,
-    p_kind_id: input.kindId,
-    p_starts_at: input.startsAt,
-    p_duration_minutes: input.durationMinutes,
-    p_notes: input.notes,
-  });
-  if (error) throw error;
-  return data;
-}
-
-export async function rejectRequest(id) {
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("appointment_requests")
-    .update({ status: "rejected" })
-    .eq("id", id)
-    .eq("status", "new")
-    .select("id")
-    .maybeSingle();
-  if (error) throw error;
-  if (!data) {
-    const validation = new Error("Talep daha önce yanıtlanmış.");
-    validation.name = "ValidationError";
-    throw validation;
-  }
 }
 
 export async function claimReminder(appointmentId, offset) {
@@ -190,33 +204,6 @@ export async function claimReminder(appointmentId, offset) {
   });
   if (error) throw error;
   return data;
-}
-
-export async function recordReminderSent(appointmentId, offset) {
-  const supabase = await createClient();
-  const { error } = await supabase.rpc("record_appointment_reminder_sent", {
-    p_appointment_id: appointmentId,
-    p_reminder_offset: offset,
-  });
-  if (error) throw error;
-}
-
-export async function insertAppointmentContact(appointmentId, patientId) {
-  const supabase = await createClient();
-  const { error } = await supabase.from("patient_contacts").insert({
-    patient_id: patientId,
-    channel: "whatsapp",
-    purpose: "general",
-    appointment_id: appointmentId,
-  });
-  if (error) throw error;
-}
-
-export async function getAppointmentPatientId(id) {
-  const supabase = await createClient();
-  const { data, error } = await supabase.from("appointments").select("patient_id").eq("id", id).maybeSingle();
-  if (error) throw error;
-  return data?.patient_id ?? null;
 }
 
 export async function listAppointmentsForReminders(fromIso, untilIso) {

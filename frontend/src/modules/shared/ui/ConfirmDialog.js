@@ -3,11 +3,12 @@
 import Modal from "./Modal";
 
 // "Are you sure?" for actions that cannot be taken back. `danger` paints the confirm button red.
-export default function ConfirmDialog({ open, title, message, confirmLabel = "Onayla", danger, busy, onConfirm, onCancel }) {
+export default function ConfirmDialog({ open, title, message, children, error, confirmLabel = "Onayla", danger, busy, confirmDisabled, onConfirm, onCancel }) {
   return (
     <Modal
       open={open}
       onClose={onCancel}
+      closeDisabled={busy}
       title={title}
       size="sm"
       footer={
@@ -19,7 +20,7 @@ export default function ConfirmDialog({ open, title, message, confirmLabel = "On
             type="button"
             className={`ui-button ${danger ? "ui-button-danger" : "ui-button-primary"}`}
             onClick={onConfirm}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
           >
             {busy ? "Bekleyin…" : confirmLabel}
           </button>
@@ -27,6 +28,8 @@ export default function ConfirmDialog({ open, title, message, confirmLabel = "On
       }
     >
       <p className="ui-text">{message}</p>
+      {children}
+      {error && <p className="ui-error" role="alert">{error}</p>}
     </Modal>
   );
 }

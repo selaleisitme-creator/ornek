@@ -1,7 +1,7 @@
 import { formatMoney } from "@/lib/money";
-import { formatWholeMoney } from "../homeRules";
 import WelcomeCard from "./WelcomeCard";
 import BarChart from "./BarChart";
+import SalesLineChart from "./SalesLineChart";
 import HistoryCard from "./HistoryCard";
 import Suggestions from "./Suggestions";
 import ReferralSources from "./ReferralSources";
@@ -15,7 +15,7 @@ const VISIT_SERIES = [
 ];
 
 export default function HomeView({ view }) {
-  const money = view.sales.mode === "money";
+  const showTotalAmount = view.sales.totalAmount !== null;
 
   return (
     <section className="home-page">
@@ -23,26 +23,21 @@ export default function HomeView({ view }) {
       <WelcomeCard />
 
       <div className="home-charts">
-        <HistoryCard kind="sales" title="Aylık satış" linkLabel="Tüm satış geçmişi ↗" className="home-chart-sales">
-          <BarChart
-            title={money ? "Son altı ayın satış tutarları" : "Son altı ayın satış adetleri"}
-            bars={view.sales.bars.map((bar) => ({ key: bar.key, label: bar.label, values: [bar.value] }))}
-            series={[{ name: money ? "Satış" : "Satış adedi", color: "#244D9C" }]}
-            formatValue={money ? formatWholeMoney : String}
-            axisUnit={money ? 1000 : 1}
-            axisLabel={money ? "bin TL" : undefined}
-          />
-          <div className="home-sales-total">
-            <span>{money ? "Toplam satış · tüm dönem" : "Satış adedi · tüm dönem"}</span>
-            <b>{money ? formatMoney(view.sales.total) : `${view.sales.total} satış`}</b>
+        <HistoryCard kind="sales" title="Aylık satış" linkLabel={showTotalAmount ? "Tüm satış geçmişi ↗" : null} className="home-chart-sales">
+          <SalesLineChart months={view.sales.bars} />
+          <div className="home-chart-total">
+            <span>{showTotalAmount ? "Toplam satış · tüm dönem" : "Satış adedi · tüm dönem"}</span>
+            <b>{showTotalAmount ? formatMoney(view.sales.totalAmount) : `${view.sales.totalCount} satış`}</b>
           </div>
         </HistoryCard>
 
         <HistoryCard kind="visits" title="Hasta yoğunluğu" linkLabel="Yeni ve mevcut ziyaretler ↗" className="home-chart-visits">
           <BarChart
-            title="Son altı ayda gelen hastalar"
-            bars={view.visits.map((bar) => ({ key: bar.key, label: bar.label, values: [bar.fresh, bar.returning] }))}
+            title="Son altı ayın hasta ziyaretleri"
+            bars={view.visits.bars.map((bar) => ({ key: bar.key, label: bar.label, values: [bar.fresh, bar.returning] }))}
             series={VISIT_SERIES}
+            wholeTicks
+            monthlyTotalLabel="ziyaret"
           />
           <div className="home-legend">
             {VISIT_SERIES.map((series) => (
@@ -52,6 +47,12 @@ export default function HomeView({ view }) {
               </span>
             ))}
           </div>
+          {view.visits.total !== null && (
+            <div className="home-chart-total">
+              <span>Gelen hasta · tüm dönem</span>
+              <b>{view.visits.total} hasta</b>
+            </div>
+          )}
         </HistoryCard>
 
         <article className="home-panel home-chart-payments">

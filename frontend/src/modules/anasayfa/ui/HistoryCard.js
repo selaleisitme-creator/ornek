@@ -59,10 +59,11 @@ export default function HistoryCard({ kind, title, linkLabel, className = "", ch
       <article className={`home-panel home-history-card ${className}`}>
         <div className="home-panel-head">
           <h2>{title}</h2>
-          {/* The whole card is the click target, like the design; this button carries the name and keyboard focus. */}
-          <button type="button" className="home-history-open" onClick={show}>
-            {linkLabel}
-          </button>
+          {linkLabel && (
+            <button type="button" className="home-history-open" onClick={show}>
+              {linkLabel}
+            </button>
+          )}
         </div>
         {children}
       </article>

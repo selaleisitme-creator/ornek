@@ -43,11 +43,31 @@ async function rpc(name, args) {
   return check(await supabase.rpc(name, args));
 }
 
+async function visitTotal(name) {
+  const supabase = await createClient();
+  const result = await supabase.rpc(name);
+  // Keep the existing charts available while the new totals migration is being applied.
+  return result.error?.code === "PGRST202" ? null : check(result);
+}
+
 export const salesByMonth = (fromDate) => rpc("home_sales_monthly", { p_from: fromDate });
 export const salesTotal = async () => (await rpc("home_sales_total"))[0] ?? { amount: 0, sale_count: 0 };
 export const visitsByMonth = (fromDate) => rpc("home_visits_monthly", { p_from: fromDate });
+export const attendedPatientsTotal = () => visitTotal("home_attended_patients_total");
 export const paymentMethodCounts = () => rpc("home_payment_methods");
 export const referralCounts = () => rpc("home_referral_counts");
+export const visibleReferralVisitors = () => visitTotal("home_visible_referral_visitors");
+
+export async function linkedReferralStats() {
+  const db = await createClient();
+  const [links, counts, activity] = await Promise.all([
+    db.from("appointment_referral_links")
+      .select("referral_source_id, code"),
+    db.rpc("home_appointment_referral_counts"),
+    db.rpc("home_appointment_referral_activity"),
+  ]);
+  return { links: check(links), counts: check(counts), activity: check(activity) };
+}
 
 // ---- Suggestions ----------------------------------------------------------------------------------------
 
@@ -66,7 +86,8 @@ export async function listStockAlerts() {
 
 export async function countNewWebRequests() {
   const supabase = await createClient();
-  return check(await supabase.from("appointment_requests").select("id", { count: "exact", head: true }).eq("status", "new"));
+  return check(await supabase.from("appointment_request_queue").select("id", { count: "exact", head: true })
+    .eq("status", "new").gt("requested_at", new Date().toISOString()));
 }
 
 // Today's appointments whose time has passed and that are still waiting.
@@ -86,7 +107,7 @@ const OVERVIEW_COLUMNS = "patient_id, full_name, phone, devices, warranty_end, a
 
 export async function listMaintenanceDue() {
   const supabase = await createClient();
-  return check(
+  const patients = check(
     await supabase
       .from("patient_overview")
       .select(OVERVIEW_COLUMNS)
@@ -95,6 +116,13 @@ export async function listMaintenanceDue() {
       .order("adaptation_start")
       .limit(50)
   );
+  if (!patients.length) return patients;
+
+  const consent = check(await supabase.from("patients")
+    .select("id, whatsapp_consent_at")
+    .in("id", patients.map((patient) => patient.patient_id)));
+  const approved = new Set(consent.filter((row) => row.whatsapp_consent_at).map((row) => row.id));
+  return patients.map((patient) => ({ ...patient, whatsappConsent: approved.has(patient.patient_id) }));
 }
 
 // Patients whose device sale falls in a follow-up window, or whose warranty ends or ended recently.
@@ -168,31 +196,13 @@ export async function updateReferralSource(id, fields) {
   if (error) throw error;
 }
 
-// Every source, removed ones included: a removed name still holds its place in the unique index.
-export async function listAllReferralSourceNames() {
-  const supabase = await createClient();
-  return check(await supabase.from("referral_sources").select("id, name, active"));
-}
+export const insertLinkedReferralSource = (name, code, iconPath) =>
+  rpc("add_appointment_referral_source", { source_name: name, requested_code: code, source_icon: iconPath });
 
-export async function reactivateReferralSource(id, name, iconPath) {
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("referral_sources")
-    .update({ name, icon_path: iconPath, active: true, visible: true })
-    .eq("id", id)
-    .select("id, name, visible")
-    .single();
-  if (error) throw error;
-  return data;
-}
-
-export async function insertReferralSource(name, sortOrder, iconPath) {
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("referral_sources")
-    .insert({ name, sort_order: sortOrder, icon_path: iconPath })
-    .select("id, name, visible")
-    .single();
+export async function editActiveReferralSource(id, fields) {
+  const db = await createClient();
+  const { data, error } = await db.from("referral_sources").update(fields)
+    .eq("id", id).eq("active", true).select("id").maybeSingle();
   if (error) throw error;
   return data;
 }
@@ -209,16 +219,4 @@ export async function removeSourceIcon(path) {
   const supabase = await createClient();
   const { error } = await supabase.storage.from(ICON_BUCKET).remove([path]);
   if (error) throw error;
-}
-
-export async function maxReferralSortOrder() {
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("referral_sources")
-    .select("sort_order")
-    .order("sort_order", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (error) throw error;
-  return data?.sort_order ?? 0;
 }

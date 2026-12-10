@@ -1,10 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { formatDateTime } from "@/lib/dates";
+import { formatDateTime, todayInClinic } from "@/lib/dates";
 import { useWhatsAppLink } from "./useWhatsAppLink";
 import { useToast } from "./Toast";
-import { checkAppointmentReminders, markAppointmentReminderSent } from "@/modules/randevular/server/actions";
+import { checkAppointmentReminders } from "@/modules/randevular/server/actions";
+import { APPOINTMENT_ACTION_UNDONE } from "@/modules/randevular/ui/useAppointmentToast";
+import { useWhatsAppContact } from "./WhatsAppContact";
 import "./appointment-reminder-popup.css";
 
 function reminderMessage(reminder) {
@@ -14,8 +16,8 @@ function reminderMessage(reminder) {
 
 export default function AppointmentReminderPopup() {
   const toast = useToast();
+  const queueContact = useWhatsAppContact();
   const [reminder, setReminder] = useState(null);
-  const [saving, setSaving] = useState(false);
   const href = useWhatsAppLink(reminder?.phone ?? null, reminder ? reminderMessage(reminder) : "");
 
   const check = useCallback(async () => {
@@ -37,21 +39,24 @@ export default function AppointmentReminderPopup() {
     };
   }, [check]);
 
-  async function openDraft() {
-    if (!reminder || !href || saving) return;
-    const opened = window.open(href, "_blank", "noopener,noreferrer");
-    if (!opened) {
-      toast("WhatsApp taslağı açılamadı. Tarayıcının açılır pencere iznini kontrol edin.", "error");
-      return;
-    }
-    setSaving(true);
-    const result = await markAppointmentReminderSent(reminder.appointmentId, reminder.offset);
-    setSaving(false);
-    if (!result?.ok) {
-      toast(result?.error ?? "Hatırlatma kaydedilemedi.", "error");
-      return;
-    }
+  function dismiss() {
     setReminder(null);
+  }
+
+  useEffect(() => {
+    function handleUndo({ detail }) {
+      if (detail.clearDraft && detail.appointmentId === reminder?.appointmentId) dismiss();
+    }
+    window.addEventListener(APPOINTMENT_ACTION_UNDONE, handleUndo);
+    return () => window.removeEventListener(APPOINTMENT_ACTION_UNDONE, handleUndo);
+  }, [reminder]);
+
+  function confirmDraft() {
+    queueContact({
+      id: reminder.appointmentId, kind: "reminder", offset: reminder.offset,
+      date: todayInClinic(new Date(reminder.startsAt)), name: reminder.patientName,
+    });
+    dismiss();
   }
 
   if (!reminder) return null;
@@ -69,7 +74,7 @@ export default function AppointmentReminderPopup() {
           className="close-reminder"
           aria-label="Hatırlatmayı beş dakika ertele"
           title="Beş dakika sonra yeniden göster"
-          onClick={() => setReminder(null)}
+          onClick={dismiss}
         >
           ✕
         </button>
@@ -77,9 +82,13 @@ export default function AppointmentReminderPopup() {
       <p>{date} · {time}</p>
       <p>{reminder.kindName}</p>
       <div className="reminder-popup-actions">
-        <button type="button" className="primary" disabled={!href || saving} onClick={openDraft}>
-          {saving ? "Açılıyor…" : "WhatsApp taslağını aç"}
-        </button>
+        {href ? (
+          <a className="primary" href={href} target="_blank" rel="noopener noreferrer" onClick={confirmDraft}>
+            WhatsApp taslağını aç
+          </a>
+        ) : (
+          <button type="button" className="primary" disabled>WhatsApp taslağını aç</button>
+        )}
       </div>
     </aside>
   );

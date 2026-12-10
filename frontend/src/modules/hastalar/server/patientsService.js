@@ -339,15 +339,14 @@ export async function removePatient(id) {
   await repo.updatePatient(patient.id, { active: false });
 }
 
-// A WhatsApp draft was opened. Logged in patient_contacts, so the card and the home page know the last
-// contact. confirmConsent: the person confirmed in the window that the patient agreed to WhatsApp messages.
-export async function logWhatsAppContact(id, { confirmConsent } = {}) {
+// Record the confirmed contact and any WhatsApp consent collected before opening the draft.
+export async function logWhatsAppContact(id, { confirmConsent, purpose } = {}) {
   const patient = await findPatient(id);
   if (!patient.whatsapp_consent_at) {
-    if (!confirmConsent) throw new ValidationError("Önce hastanın WhatsApp iznini onaylayın.");
+    if (confirmConsent !== true) throw new ValidationError("Önce hastanın WhatsApp iznini onaylayın.");
     await repo.updatePatient(patient.id, { whatsapp_consent_at: new Date().toISOString() });
   }
-  await repo.insertContact({ patient_id: patient.id, channel: "whatsapp", purpose: "general" });
+  await repo.insertContact({ patient_id: patient.id, channel: "whatsapp", purpose: purpose === "maintenance" ? "maintenance" : "general" });
 }
 
 // The full TC number, for users with the ID permission. Every reveal is logged (national_id_views).

@@ -2,6 +2,8 @@ import { Suspense } from "react";
 import PanelShell from "@/modules/shared/ui/PanelShell";
 import PanelSession from "@/modules/shared/ui/PanelSession";
 import AccessEnded from "@/modules/shared/ui/AccessEnded";
+import AppointmentReminderPopup from "@/modules/shared/ui/AppointmentReminderPopup";
+import { WhatsAppContactProvider } from "@/modules/shared/ui/WhatsAppContact";
 import { getStaffProfile, requirePanelProfile } from "@/lib/auth";
 import { getIdleLogoutMinutes } from "@/modules/ayarlar/server/settingsRepository";
 
@@ -43,7 +45,10 @@ async function PanelAccess({ children }) {
         isAdmin={staff.isAdmin}
         idleLogoutMinutes={await getIdleLogoutMinutes()}
       />
-      {children}
+      <WhatsAppContactProvider key={staff.sessionId} sessionId={staff.sessionId}>
+        {children}
+        <AppointmentReminderPopup />
+      </WhatsAppContactProvider>
     </>
   );
 }

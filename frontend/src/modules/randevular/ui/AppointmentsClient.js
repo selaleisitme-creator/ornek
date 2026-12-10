@@ -1,22 +1,32 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatDate, formatDateTime } from "@/lib/dates";
 import { formatPhone, splitPhone } from "@/lib/phone";
 import { whatsappLink } from "@/lib/whatsapp";
 import { useWhatsAppLink } from "@/modules/shared/ui/useWhatsAppLink";
+import { useWhatsAppContact, WHATSAPP_CONTACT_RECORDED } from "@/modules/shared/ui/WhatsAppContact";
+import ConfirmDialog from "@/modules/shared/ui/ConfirmDialog";
 import PhoneInput from "@/modules/shared/ui/PhoneInput";
 import { useToast } from "@/modules/shared/ui/Toast";
 import { statusLabel } from "@/modules/hastalar/patientRules";
 import {
   cancelAppointment,
   convertAppointmentRequest,
+  findAppointmentDay,
+  loadAppointmentPatientContext,
+  listOpenAppointmentRequests,
   listAppointmentsForMonth,
   markAppointmentAttendance,
   rejectAppointmentRequest,
-  recordAppointmentContact,
+  resolveAppointmentChange,
   saveAppointment,
   searchAppointmentPatients,
+  showAppointmentManagementLink,
 } from "../server/actions";
+import { appointmentSlots } from "../appointmentSchedule";
+import { APPOINTMENT_REQUESTS_CHANGED } from "./appointmentRequestEvents";
+import { APPOINTMENT_ACTION_UNDONE, useAppointmentToast } from "./useAppointmentToast";
 import "./appointments.css";
 
 const FILTERS = ["Tümü", "Bekliyor", "Geldi", "Gelmedi"];
@@ -33,6 +43,7 @@ const STATUS_FILTERS = {
   "Gelmedi": "no_show",
 };
 const DURATION_OPTIONS = [15, 30, 45, 60, 90];
+const REQUEST_REFRESH_MS = 5_000;
 const EMPTY_FORM = {
   patientId: "",
   patientName: "",
@@ -50,10 +61,23 @@ function monthOf(date) {
   return String(date).slice(0, 7);
 }
 
-function localDateFrom(date, days = 0) {
-  const [year, month, day] = date.split("-").map(Number);
-  const result = new Date(Date.UTC(year, month - 1, day + days));
-  return `${result.getUTCFullYear()}-${String(result.getUTCMonth() + 1).padStart(2, "0")}-${String(result.getUTCDate()).padStart(2, "0")}`;
+function clinicSlot(startsAt) {
+  const [day, time] = formatDateTime(startsAt).split(" ");
+  return { date: day.split(".").reverse().join("-"), time };
+}
+
+function openWhatsAppDraft(href, onOpen) {
+  let tab;
+  try {
+    tab = window.open(href, "_blank");
+    if (!tab || tab.closed) return false;
+    tab.opener = null;
+    onOpen();
+    return true;
+  } catch {
+    tab?.close();
+    return false;
+  }
 }
 
 function todayInIstanbul() {
@@ -112,14 +136,18 @@ function messageForAppointment(appointment) {
   return `Merhaba ${appointment.patientName}, ${date} saat ${appointment.time} için ${appointment.kindName} randevunuz bulunmaktadır. Değişiklik için lütfen bizimle iletişime geçin.`;
 }
 
-function AppointmentWhatsApp({ appointment, onOpen, className = "wa-btn" }) {
-  const href = useWhatsAppLink(appointment.phone, messageForAppointment(appointment));
+function appointmentLabel(appointment) {
+  return `${appointment.patientName} · ${formatDate(appointment.date)} · ${appointment.time}`;
+}
+
+function AppointmentWhatsApp({ appointment, onOpen }) {
+  const href = useWhatsAppLink(appointmentPhone(appointment.phone), appointment.patientName);
   if (!href) {
-    return     <button type="button" className={className} disabled title="Telefon numarası yok">WhatsApp’a git</button>;
+    return <button type="button" className="wa-btn" disabled title="Telefon numarası yok">WhatsApp’a git</button>;
   }
   return (
     <a
-      className={className}
+      className="wa-btn"
       href={href}
       target="_blank"
       rel="noopener noreferrer"
@@ -130,32 +158,52 @@ function AppointmentWhatsApp({ appointment, onOpen, className = "wa-btn" }) {
   );
 }
 
-export default function AppointmentsClient({ initialData, today, initialNow }) {
+export default function AppointmentsClient({ initialData, suggestion, today, initialNow }) {
   const toast = useToast();
+  const appointmentToast = useAppointmentToast();
+  const queueContact = useWhatsAppContact();
   const [appointments, setAppointments] = useState(initialData.appointments ?? []);
   const [requests, setRequests] = useState(initialData.requests ?? []);
   const [kinds] = useState(initialData.kinds ?? []);
   const [sources] = useState(initialData.sources ?? []);
-  const [selectedDate, setSelectedDate] = useState(today);
-  const [calendarMonth, setCalendarMonth] = useState(monthOf(today));
+  const [selectedDate, setSelectedDate] = useState(suggestion?.date ?? today);
+  const [calendarMonth, setCalendarMonth] = useState(monthOf(suggestion?.date ?? today));
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [filter, setFilter] = useState("Tümü");
   const [search, setSearch] = useState("");
   const [loadingMonth, setLoadingMonth] = useState(false);
+  const [findingDay, setFindingDay] = useState(false);
   const [now, setNow] = useState(initialNow);
-  const [modalOpen, setModalOpen] = useState(false);
+  const selectedMonth = monthOf(selectedDate);
+  const [modalOpen, setModalOpen] = useState(Boolean(suggestion));
+  const [formError, setFormError] = useState(null);
   const [editing, setEditing] = useState(null);
   const [requestToConvert, setRequestToConvert] = useState(null);
-  const [form, setForm] = useState(EMPTY_FORM);
-  const [selectedPatient, setSelectedPatient] = useState(null);
-  const [patientQuery, setPatientQuery] = useState("");
+  const [requestToReject, setRequestToReject] = useState(null);
+  const [changeReview, setChangeReview] = useState(null);
+  const [reviewingChange, setReviewingChange] = useState(false);
+  const [changeError, setChangeError] = useState(null);
+  const [changeSlotTaken, setChangeSlotTaken] = useState(false);
+  const [rejectingRequest, setRejectingRequest] = useState(false);
+  const [rejectionReason, setRejectionReason] = useState("");
+  const [form, setForm] = useState(() => suggestion ? {
+    ...EMPTY_FORM,
+    patientId: String(suggestion.patient.id),
+    patientName: suggestion.patient.name,
+    phone: suggestion.patient.phone ?? "",
+    kindId: String(kinds.find((kind) => kind.key === "checkup")?.id ?? kinds[0]?.id ?? ""),
+    date: suggestion.date,
+    time: suggestion.time,
+    referralSourceId: String(suggestion.patient.referralSourceId ?? ""),
+    notes: "Adaptasyon kontrolü",
+  } : EMPTY_FORM);
+  const [selectedPatient, setSelectedPatient] = useState(suggestion?.patient ?? null);
+  const [patientQuery, setPatientQuery] = useState(suggestion?.patient.name ?? "");
   const [patientOptions, setPatientOptions] = useState([]);
   const [phoneInputKey, setPhoneInputKey] = useState(0);
   const [saving, setSaving] = useState(false);
   const [expandedPatientId, setExpandedPatientId] = useState(null);
   const [patientInfo, setPatientInfo] = useState(null);
-  const [pendingContactId, setPendingContactId] = useState(null);
-  const [contactingId, setContactingId] = useState(null);
   const [modalPatientId, setModalPatientId] = useState(0);
   const loadedMonths = useRef(new Set([monthOf(today)]));
   const loadingMonths = useRef(new Set());
@@ -197,6 +245,86 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    let inFlight = false;
+    let refreshAgain = false;
+
+    async function refreshRequests(force = false) {
+      if (document.hidden && !force) return;
+      if (inFlight) {
+        refreshAgain ||= force;
+        return;
+      }
+      inFlight = true;
+      try {
+        const result = await listOpenAppointmentRequests();
+        if (active && !refreshAgain && result?.ok) setRequests(result.data);
+      } catch {
+        // Keep the current cards when the connection drops.
+      } finally {
+        inFlight = false;
+        if (active && refreshAgain) {
+          refreshAgain = false;
+          void refreshRequests(true);
+        }
+      }
+    }
+
+    const refreshWhenVisible = () => void refreshRequests();
+    const refreshAfterAction = () => void refreshRequests(true);
+    const timer = window.setInterval(refreshWhenVisible, REQUEST_REFRESH_MS);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("focus", refreshWhenVisible);
+    window.addEventListener(APPOINTMENT_REQUESTS_CHANGED, refreshAfterAction);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("focus", refreshWhenVisible);
+      window.removeEventListener(APPOINTMENT_REQUESTS_CHANGED, refreshAfterAction);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let loading = false;
+    async function refreshSchedule() {
+      if (document.hidden || loading) return;
+      loading = true;
+      try {
+        const monthResult = await listAppointmentsForMonth(selectedMonth);
+        if (active && monthResult?.ok) {
+          const latestById = new Map(monthResult.data.map((appointment) => [appointment.id, appointment]));
+          setAppointments((current) => current.map((appointment) => {
+            const latest = latestById.get(appointment.id);
+            if (!latest) return appointment;
+            const statusChanged = appointment.status === "waiting" && ["no_show", "cancelled"].includes(latest.status);
+            const newerContact = latest.whatsAppContactAt && (!appointment.whatsAppContactAt
+              || Date.parse(latest.whatsAppContactAt) > Date.parse(appointment.whatsAppContactAt));
+            if (!statusChanged && !newerContact) return appointment;
+            return {
+              ...appointment,
+              ...(statusChanged ? { status: latest.status, statusLabel: latest.statusLabel, cancelledAt: latest.cancelledAt, customerCancelled: latest.customerCancelled } : {}),
+              whatsAppContactAt: newerContact ? latest.whatsAppContactAt : appointment.whatsAppContactAt,
+            };
+          }));
+        }
+      } catch {
+        // Retry on the next scheduled refresh if the connection drops.
+      } finally {
+        loading = false;
+      }
+    }
+    const timer = window.setInterval(refreshSchedule, 60_000);
+    document.addEventListener("visibilitychange", refreshSchedule);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshSchedule);
+    };
+  }, [selectedMonth]);
+
+  useEffect(() => {
     if (!calendarOpen) return undefined;
     function closeOutside(event) {
       if (!calendarRef.current?.contains(event.target)) setCalendarOpen(false);
@@ -206,7 +334,7 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
   }, [calendarOpen]);
 
   useEffect(() => {
-    if (!modalOpen || patientQuery.trim().length < 2) return undefined;
+    if (!modalOpen || requestToConvert || patientQuery.trim().length < 2) return undefined;
     const timer = window.setTimeout(async () => {
       const result = await searchAppointmentPatients(patientQuery);
       if (!result?.ok) {
@@ -216,7 +344,7 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
       setPatientOptions(result.data ?? []);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [modalOpen, patientQuery, toast]);
+  }, [modalOpen, requestToConvert, patientQuery, toast]);
 
   useEffect(() => {
     if (!modalOpen) return undefined;
@@ -266,31 +394,15 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
     [appointments]
   );
 
-  const freeSlots = useMemo(() => {
-    const duration = Number(form.duration) || 30;
-    const occupied = appointments
-      .filter((appointment) => (
-        appointment.date === form.date &&
-        String(appointment.id) !== String(editing?.id ?? "") &&
-        ["waiting", "attended"].includes(appointment.status)
-      ))
-      .map((appointment) => {
-        const [hour, minute] = appointment.time.split(":").map(Number);
-        return [hour * 60 + minute, hour * 60 + minute + appointment.duration];
-      });
-    const slots = [];
-    for (let minute = 9 * 60; minute <= 17 * 60 + 30; minute += 30) {
-      const busy = occupied.some(([start, end]) => minute < end && minute + duration > start);
-      slots.push({ label: `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`, busy });
-    }
-    return slots;
-  }, [appointments, editing, form.date, form.duration]);
+  const freeSlots = useMemo(
+    () => appointmentSlots(form.date, Number(form.duration) || 30, appointments, editing?.id),
+    [appointments, editing, form.date, form.duration],
+  );
 
-  const dayAgenda = filtered.filter((appointment) => (
-    appointment.status !== "cancelled" && new Date(appointment.startsAt).getTime() + 60_000 > now
-  ));
+  const dayAgenda = filtered.filter((appointment) => appointment.status !== "cancelled");
 
   function setFormValue(key, value) {
+    if (formError) setFormError(null);
     setForm((current) => ({ ...current, [key]: value }));
   }
 
@@ -310,6 +422,7 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
   }
 
   function openAppointmentModal(appointment = null, request = null) {
+    setFormError(null);
     setEditing(appointment);
     setRequestToConvert(request);
     setSelectedPatient(appointment ? {
@@ -327,14 +440,15 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
       nextAppointment: appointment.nextAppointment,
     } : null);
     setPatientQuery(appointment?.patientName ?? request?.full_name ?? "");
+    const proposedSlot = request?.change && clinicSlot(request.change.proposed_starts_at);
     setForm({
       patientId: appointment?.patientId ? String(appointment.patientId) : "",
       patientName: appointment?.patientName ?? request?.full_name ?? "",
       phone: appointment?.phone ?? request?.phone ?? "",
       kindId: String(appointment?.kindId ?? kinds[0]?.id ?? ""),
-      date: appointment?.date ?? request?.appointment_date ?? selectedDate,
-      time: appointment?.time ?? request?.appointment_time?.slice(0, 5) ?? "09:00",
-      duration: String(appointment?.duration ?? 90),
+      date: appointment?.date ?? proposedSlot?.date ?? request?.appointment_date ?? selectedDate,
+      time: appointment?.time ?? proposedSlot?.time ?? request?.appointment_time?.slice(0, 5) ?? "09:00",
+      duration: String(appointment?.duration ?? (request ? 30 : 90)),
       status: appointment?.status ?? "waiting",
       referralSourceId: String(
         appointment
@@ -353,6 +467,7 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
   }
 
   function choosePatient(patient) {
+    setFormError(null);
     setSelectedPatient(patient);
     setPatientQuery(patient.name);
     setPatientOptions([]);
@@ -367,6 +482,7 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
   }
 
   function handlePatientName(value) {
+    setFormError(null);
     setPatientQuery(value);
     setPatientOptions([]);
     setForm((current) => ({
@@ -382,7 +498,7 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
     if (selectedPatient && selectedPatient.name !== value) setSelectedPatient(null);
   }
 
-  async function reloadMonth(month) {
+  const reloadMonth = useCallback(async (month) => {
     loadedMonths.current.delete(month);
     loadingMonths.current.delete(month);
     const result = await listAppointmentsForMonth(month);
@@ -396,12 +512,42 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
       ...(result.data ?? []),
     ]);
     return true;
-  }
+  }, [toast]);
+
+  useEffect(() => {
+    async function handleUndo({ detail }) {
+      const months = new Set([selectedMonth, ...detail.dates.filter(Boolean).map(monthOf)]);
+      try {
+        await Promise.all([...months].map(reloadMonth));
+      } catch {
+        toast("Randevular yenilenemedi.", "error");
+      }
+    }
+    window.addEventListener(APPOINTMENT_ACTION_UNDONE, handleUndo);
+    function handleContact({ detail }) {
+      const { id, date, contactedAt } = detail;
+      if (!contactedAt) {
+        if (date) void reloadMonth(monthOf(date)).catch(() => toast("Randevular yenilenemedi.", "error"));
+        return;
+      }
+      setAppointments((current) => current.map((appointment) => (
+        Number(appointment.id) === id && (!appointment.whatsAppContactAt || Date.parse(contactedAt) > Date.parse(appointment.whatsAppContactAt))
+          ? { ...appointment, whatsAppContactAt: contactedAt } : appointment
+      )));
+    }
+    window.addEventListener(WHATSAPP_CONTACT_RECORDED, handleContact);
+    return () => {
+      window.removeEventListener(APPOINTMENT_ACTION_UNDONE, handleUndo);
+      window.removeEventListener(WHATSAPP_CONTACT_RECORDED, handleContact);
+    };
+  }, [reloadMonth, selectedMonth, toast]);
 
   async function submitAppointment(event) {
     event.preventDefault();
+    if (saving) return;
+    setFormError(null);
     if (!form.patientId && !form.phone) {
-      toast("Yeni randevu adayı için telefon numarası girin.", "error");
+      setFormError("Yeni randevu adayı için telefon numarası girin.");
       return;
     }
     if (["waiting", "attended"].includes(form.status)) {
@@ -420,11 +566,10 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
         return start < busyEnd && end > busyStart;
       });
       if (clashes) {
-        toast("Bu saatte başka bir randevu var.", "error");
+        setFormError("Bu saatte başka bir randevu var.");
         return;
       }
     }
-    setSaving(true);
     const input = {
       patientId: form.patientId || null,
       patientName: form.patientName,
@@ -437,43 +582,140 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
       referralSourceId: form.referralSourceId || null,
       notes: form.notes,
     };
-    const result = requestToConvert
-      ? await convertAppointmentRequest(requestToConvert.id, input)
-      : await saveAppointment(input, editing?.id ?? null);
-    setSaving(false);
+    const appointment = {
+      patientName: input.patientName,
+      phone: requestToConvert?.phone ?? (input.phone || selectedPatient?.phone),
+      date: input.date,
+      time: input.time,
+      kindName: kinds.find((kind) => String(kind.id) === String(input.kindId))?.name ?? "Randevu",
+    };
+    setSaving(true);
+    let result;
+    try {
+      result = requestToConvert
+        ? await convertAppointmentRequest(requestToConvert.id, { ...input, changeId: requestToConvert.change?.change_id })
+        : await saveAppointment(input, editing?.id ?? null);
+    } catch {
+      result = null;
+    } finally {
+      setSaving(false);
+    }
 
     if (!result?.ok) {
-      toast(result?.error ?? "Randevu kaydedilemedi.", "error");
+      setFormError(result?.error ?? "Randevu kaydedilemedi.");
       return;
     }
 
     const changedTime = editing && (editing.date !== form.date || editing.time !== form.time);
-    const phone = form.phone || selectedPatient?.phone;
     setSelectedDate(form.date);
     setCalendarMonth(monthOf(form.date));
     setModalOpen(false);
+    const appointmentId = result.data.appointmentId;
+    const confirmationLink = requestToConvert ? websiteWhatsAppDraft(result.data, Boolean(requestToConvert.change))
+      : (!editing && input.status === "waiting") ? whatsappLink(appointmentPhone(appointment.phone), messageForAppointment(appointment), {
+        web: !window.matchMedia("(pointer: coarse)").matches,
+      }) : null;
+    const confirmDraft = () => queueContact({
+      id: appointmentId, kind: "appointment", date: input.date, name: input.patientName,
+    });
+    const opened = confirmationLink && openWhatsAppDraft(confirmationLink, confirmDraft);
     if (requestToConvert) {
       setRequests((current) => current.filter((request) => request.id !== requestToConvert.id));
-      toast("Web talebi randevuya dönüştürüldü.");
-    } else {
-      toast(editing ? "Randevu güncellendi." : "Randevu kaydedildi.");
+      window.dispatchEvent(new Event(APPOINTMENT_REQUESTS_CHANGED));
     }
+    if (!editing || changedTime) {
+      setFilter("Tümü");
+      setSearch("");
+    }
+    const title = requestToConvert ? "Randevu onaylandı" : editing ? "Randevu güncellendi" : "Randevu oluşturuldu";
+    const updateLink = changedTime && input.status !== "cancelled" ? whatsappLink(
+      appointmentPhone(appointment.phone), messageForAppointment(appointment),
+      { web: !window.matchMedia("(pointer: coarse)").matches },
+    ) : null;
+    const href = !opened ? confirmationLink || updateLink : null;
+    const label = appointmentLabel(appointment);
+    const detail = requestToConvert ? `${label}. Randevu kaldırılacak ve web talebi tekrar onay bekleyecek.`
+      : editing ? `${label}. Randevu önceki bilgilerine dönecek.`
+        : `${label}. Oluşturulan randevu kaldırılacak.`;
+    appointmentToast(`${title} · ${label}`, result.data, {
+      detail, dates: [input.date, editing?.date], clearDraft: !editing,
+      link: href && { href, onOpen: confirmDraft },
+    });
     const monthsToReload = new Set([monthOf(form.date)]);
     if (editing) monthsToReload.add(monthOf(editing.date));
     await Promise.all([...monthsToReload].map(reloadMonth));
+  }
 
-    if (changedTime && phone && window.confirm("Randevu saati değişti. Hastaya WhatsApp bilgilendirme taslağı açılsın mı?")) {
-      const appointment = {
-        patientName: form.patientName,
-        phone,
-        date: form.date,
-        time: form.time,
-        kindName: kinds.find((kind) => String(kind.id) === String(form.kindId))?.name ?? "Randevu",
-      };
-      const href = whatsappLink(appointmentPhone(phone), messageForAppointment(appointment), {
-        web: !window.matchMedia("(pointer: coarse)").matches,
+  function websiteWhatsAppDraft(booking, changed) {
+    const slot = clinicSlot(booking.startsAt);
+    const title = changed ? "Randevu değişikliğiniz onaylandı." : "Randevunuz onaylandı.";
+    return whatsappLink(appointmentPhone(booking.phone),
+      `Merhaba, ${title}\n${formatSelectedDate(slot.date)} · ${slot.time}\nRandevunuzu görüntülemek, değiştirmek veya iptal etmek için:\n${booking.managementUrl}\nŞelale İşitme`,
+      { web: !window.matchMedia("(pointer: coarse)").matches });
+  }
+
+  function openChangeReview(request, approve) {
+    setChangeError(null);
+    setChangeSlotTaken(false);
+    setRejectionReason("");
+    setChangeReview({ request, approve });
+  }
+
+  async function confirmChangeReview() {
+    if (!changeReview || reviewingChange) return;
+    const { request, approve } = changeReview;
+    const change = request.change;
+    setReviewingChange(true);
+    setChangeError(null);
+    try {
+      const result = await resolveAppointmentChange(request.id, change.change_id, approve, rejectionReason);
+      if (!result?.ok) {
+        setChangeError(result?.error ?? "Değişiklik talebi işlenemedi.");
+        return;
+      }
+      if (result.data?.slotTaken) {
+        setChangeSlotTaken(true);
+        setChangeError("İstenen saat dolu. Mevcut tarih ve saat geçerli. Talebi reddedip müşteriden başka bir saat seçmesini isteyebilirsiniz.");
+        return;
+      }
+      setChangeReview(null);
+      setRequests((current) => current.flatMap((item) => item.id !== request.id ? [item]
+        : item.change?.appointment_id ? [] : [{ ...item, change: null }]));
+      window.dispatchEvent(new Event(APPOINTMENT_REQUESTS_CHANGED));
+      if (!approve) {
+        const slot = clinicSlot(change.original_starts_at);
+        const bookingStatus = change.appointment_id
+          ? "Mevcut randevunuz aynı tarih ve saatte geçerlidir."
+          : "İlk randevu talebiniz aynı tarih ve saat için onay bekliyor.";
+        const href = whatsappLink(appointmentPhone(request.phone),
+          `Merhaba, randevu değişikliği talebiniz onaylanmadı. ${bookingStatus}\n${formatSelectedDate(slot.date)} · ${slot.time}\nAçıklama: ${rejectionReason.trim()}\nŞelale İşitme`,
+          { web: !window.matchMedia("(pointer: coarse)").matches });
+        const onOpen = () => {
+          if (change.appointment_id) queueContact({
+            id: change.appointment_id, kind: "appointment", date: slot.date, name: request.full_name, eventKey: change.change_id,
+          });
+        };
+        const opened = href && openWhatsAppDraft(href, onOpen);
+        appointmentToast("Değişiklik talebi reddedildi. Mevcut tarih ve saat korundu.", null, {
+          link: !opened && href ? { href, onOpen } : null,
+        });
+        return;
+      }
+      const booking = result.data;
+      const slot = clinicSlot(booking.startsAt);
+      const confirmDraft = () => queueContact({
+        id: booking.appointmentId, kind: "appointment", date: slot.date, name: booking.patientName, eventKey: change.change_id,
       });
-      if (href) window.open(href, "_blank", "noopener,noreferrer");
+      const href = websiteWhatsAppDraft(booking, true);
+      const opened = href && openWhatsAppDraft(href, confirmDraft);
+      appointmentToast("Randevu değişikliği onaylandı.", booking, { link: !opened && href ? { href, onOpen: confirmDraft } : null });
+      setSelectedDate(slot.date);
+      setCalendarMonth(monthOf(slot.date));
+      await Promise.all([...new Set([monthOf(slot.date), monthOf(clinicSlot(change.original_starts_at).date)])].map(reloadMonth));
+    } catch {
+      setChangeError("Değişiklik talebi işlenemedi.");
+    } finally {
+      setReviewingChange(false);
     }
   }
 
@@ -486,7 +728,11 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
     setAppointments((current) => current.map((item) => (
       String(item.id) === String(appointment.id) ? { ...item, status, statusLabel: STATUS_LABELS[status] } : item
     )));
-    toast(status === "attended" ? "Hasta geldi olarak kaydedildi." : "Gelmedi olarak kaydedildi.");
+    const message = status === "attended" ? "Hasta geldi olarak kaydedildi." : "Gelmedi olarak kaydedildi.";
+    appointmentToast(message, result.data, {
+      detail: `${appointmentLabel(appointment)}. “${STATUS_LABELS[status]}” kaydı geri alınacak ve önceki durum geri yüklenecek.`,
+      dates: [appointment.date],
+    });
   }
 
   async function cancel(appointment) {
@@ -502,29 +748,51 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
         : item
     )));
     setModalOpen(false);
-    toast("Randevu iptal edildi.");
+    appointmentToast("Randevu iptal edildi.", result.data, {
+      detail: `${appointmentLabel(appointment)}. İptal geri alınacak ve randevunun önceki durumu geri yüklenecek.`,
+      dates: [appointment.date],
+    });
   }
 
-  async function rejectRequest(request) {
-    if (!window.confirm(`${request.full_name} adlı kişinin web randevu talebi reddedilsin mi?`)) return;
-    const result = await rejectAppointmentRequest(request.id);
-    if (!result?.ok) {
-      toast(result?.error ?? "Talep reddedilemedi.", "error");
-      return;
+  async function confirmRejectRequest() {
+    if (!requestToReject || rejectingRequest) return;
+    const { id } = requestToReject;
+    setRejectingRequest(true);
+    try {
+      const result = await rejectAppointmentRequest(id, rejectionReason);
+      if (!result?.ok) {
+        toast(result?.error ?? "Talep reddedilemedi.", "error");
+        return;
+      }
+      setRequests((current) => current.filter((item) => item.id !== id));
+      window.dispatchEvent(new Event(APPOINTMENT_REQUESTS_CHANGED));
+      setRequestToReject(null);
+      appointmentToast("Web talebi reddedildi.", result.data, {
+        detail: `${requestToReject.full_name} · ${formatDate(requestToReject.appointment_date)} · ${requestToReject.appointment_time.slice(0, 5)}. Talep tekrar onay bekleyecek.`,
+      });
+    } catch {
+      toast("Talep reddedilemedi.", "error");
+    } finally {
+      setRejectingRequest(false);
     }
-    setRequests((current) => current.filter((item) => item.id !== request.id));
-    toast("Web talebi reddedildi.");
   }
 
-  function shiftDay(amount) {
-    const next = localDateFrom(selectedDate, amount);
-    setSelectedDate(next);
-    setCalendarMonth(monthOf(next));
-  }
-
-  function goToday() {
-    setSelectedDate(today);
-    setCalendarMonth(monthOf(today));
+  async function jumpToBookedDay(date, direction, includeDate = false) {
+    setFindingDay(true);
+    try {
+      const result = await findAppointmentDay(date, direction, includeDate);
+      if (!result?.ok) {
+        toast(result?.error ?? "Randevulu gün bulunamadı.", "error");
+      } else if (result.data || includeDate) {
+        selectCalendarDate(result.data ?? date);
+      } else {
+        toast("Bu yönde başka randevulu gün yok.");
+      }
+    } catch {
+      toast("Takvim güncellenemedi.", "error");
+    } finally {
+      setFindingDay(false);
+    }
   }
 
   function moveMonth(amount) {
@@ -538,18 +806,6 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
     setSelectedDate(date);
     setCalendarMonth(monthOf(date));
     setCalendarOpen(false);
-  }
-
-  async function confirmContact(appointment) {
-    setContactingId(appointment.id);
-    const result = await recordAppointmentContact(appointment.id);
-    setContactingId(null);
-    if (!result?.ok) {
-      toast(result?.error ?? "İletişim kaydedilemedi.", "error");
-      return;
-    }
-    setPendingContactId(null);
-    toast("İletişim hasta kartına kaydedildi.");
   }
 
   function renderCalendar() {
@@ -595,6 +851,8 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
     );
   }
 
+  const visibleRequests = requests.filter((request) => Date.parse(request.requested_at) > now);
+
   return (
     <main className="appointments-page app">
       <header className="top">
@@ -610,27 +868,76 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
         </div>
       </header>
 
-      {requests.length > 0 && (
+      {visibleRequests.length > 0 && (
         <section className="request-ribbon" aria-label="Web sitesi randevu talepleri">
           <div className="request-ribbon-head">
-            <div><strong>Web sitesi talepleri</strong><span>{requests.length} yeni talep</span></div>
+            <div><strong>Web sitesi talepleri</strong><span>{visibleRequests.length} onay bekliyor</span></div>
           </div>
           <div className="request-ribbon-items">
-            {requests.map((request) => (
+            {visibleRequests.map((request) => (
               <article className="request-ribbon-item" key={request.id}>
                 <div>
                   <strong>{request.full_name}</strong>
-                  <span>{formatPhone(request.phone)} · {request.appointment_date} {request.appointment_time?.slice(0, 5)}</span>
+                  {request.change ? (
+                    <>
+                      <span>{formatPhone(request.phone)} · Değişiklik talebi</span>
+                      <span>Mevcut saat: {formatDateTime(request.change.original_starts_at)}</span>
+                      <span>İstenen saat: {formatDateTime(request.change.proposed_starts_at)}</span>
+                      {request.change.note && <span>Müşteri notu: {request.change.note}</span>}
+                    </>
+                  ) : <span>{formatPhone(request.phone)} · {request.appointment_date} {request.appointment_time?.slice(0, 5)}</span>}
                 </div>
-                <div className="request-ribbon-actions">
-                  <button type="button" className="btn primary" onClick={() => openAppointmentModal(null, request)}>Randevuya çevir</button>
-                  <button type="button" className="btn" onClick={() => rejectRequest(request)}>Reddet</button>
-                </div>
+                {request.change ? (
+                  <div className="request-ribbon-actions">
+                    {request.change.appointment_id ? (
+                      <button type="button" className="btn primary" onClick={() => openChangeReview(request, true)}>Değişikliği onayla</button>
+                    ) : (
+                      <button type="button" className="btn primary" onClick={() => openAppointmentModal(null, request)}>Değişikliği incele</button>
+                    )}
+                    <button type="button" className="btn" onClick={() => openChangeReview(request, false)}>Değişikliği reddet</button>
+                  </div>
+                ) : (
+                  <div className="request-ribbon-actions">
+                    <button type="button" className="btn primary" onClick={() => openAppointmentModal(null, request)}>Randevuya çevir</button>
+                    <button type="button" className="btn" onClick={() => { setRejectionReason(""); setRequestToReject(request); }} disabled={rejectingRequest}>Reddet</button>
+                  </div>
+                )}
               </article>
             ))}
           </div>
         </section>
       )}
+      <ConfirmDialog
+        open={Boolean(changeReview)}
+        title={changeReview?.approve ? "Randevu değişikliğini onayla" : "Randevu değişikliğini reddet"}
+        message={changeReview?.approve
+          ? `Yeni randevu saati ${formatDateTime(changeReview.request.change.proposed_starts_at)} olarak kaydedilecek.`
+          : "Mevcut randevu tarihi ve saati geçerli kalacak."}
+        confirmLabel={changeSlotTaken ? "Reddetmeye geç" : changeReview?.approve ? "Onayla" : "Reddet"}
+        danger={changeSlotTaken || !changeReview?.approve}
+        error={changeError}
+        busy={reviewingChange}
+        confirmDisabled={!changeReview?.approve && !rejectionReason.trim()}
+        onConfirm={changeSlotTaken ? () => openChangeReview(changeReview.request, false) : confirmChangeReview}
+        onCancel={() => setChangeReview(null)}
+      >
+        {changeReview && !changeReview.approve && (
+          <RejectionReason value={rejectionReason} onChange={setRejectionReason} disabled={reviewingChange} />
+        )}
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={Boolean(requestToReject)}
+        title="Randevu talebini reddet"
+        message={requestToReject ? `${requestToReject.full_name} adlı kişinin randevu talebi reddedilecek.` : ""}
+        confirmLabel="Talebi reddet"
+        danger
+        busy={rejectingRequest}
+        confirmDisabled={!rejectionReason.trim()}
+        onConfirm={confirmRejectRequest}
+        onCancel={() => setRequestToReject(null)}
+      >
+        {requestToReject && <RejectionReason value={rejectionReason} onChange={setRejectionReason} disabled={rejectingRequest} />}
+      </ConfirmDialog>
       {patientInfo && (
         <div className="overlay show" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setPatientInfo(null);
@@ -686,9 +993,9 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
         </div>
 
         <div className="datebar" ref={calendarRef}>
-          <button className="btn" type="button" aria-label="Önceki gün" onClick={() => shiftDay(-1)}>‹</button>
-          <button className="btn" type="button" onClick={goToday}>Bugün</button>
-          <button className="btn" type="button" aria-label="Sonraki gün" onClick={() => shiftDay(1)}>›</button>
+          <button className="btn" type="button" disabled={findingDay} aria-label="Önceki randevulu gün" onClick={() => jumpToBookedDay(selectedDate, "backward")}>‹</button>
+          <button className="btn" type="button" disabled={findingDay} onClick={() => jumpToBookedDay(todayInIstanbul(), "forward", true)}>Bugün</button>
+          <button className="btn" type="button" disabled={findingDay} aria-label="Sonraki randevulu gün" onClick={() => jumpToBookedDay(selectedDate, "forward")}>›</button>
           <button
             className="btn calendar-toggle"
             type="button"
@@ -721,17 +1028,23 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
                     <button className="btn soft" type="button" onClick={() => openAppointmentModal()}>＋ Randevu ekle</button>
                   </div>
                 ) : (
-                  <table>
-                    <thead>
-                      <tr><th>Saat</th><th>Hasta</th><th>Tür</th><th>Durum</th><th>Katılım / işlem</th></tr>
+                  <table role="table">
+                    <thead role="rowgroup">
+                      <tr role="row">
+                        <th scope="col" role="columnheader">Saat</th>
+                        <th scope="col" role="columnheader">Hasta</th>
+                        <th scope="col" role="columnheader">Tür</th>
+                        <th scope="col" role="columnheader">Durum</th>
+                        <th scope="col" role="columnheader">Katılım / işlem</th>
+                      </tr>
                     </thead>
-                    <tbody>
+                    <tbody role="rowgroup">
                       {filtered.map((appointment) => (
                         <AppointmentRow
                           key={appointment.id}
                           appointment={appointment}
                           expanded={String(expandedPatientId) === String(appointment.id)}
-                          onPatientInfo={() => setExpandedPatientId((id) => (
+                          onToggleDetails={() => setExpandedPatientId((id) => (
                             String(id) === String(appointment.id) ? null : appointment.id
                           ))}
                           onOpen={() => openAppointmentModal(appointment)}
@@ -748,32 +1061,24 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
           <div>
             <div className="section-head"><h2>Günün akışı</h2><span className="small">Ajanda</span></div>
             <div className="agenda">
-              {dayAgenda.length === 0 ? <div className="empty">Saati geçmemiş randevu yok.</div> : dayAgenda.map((appointment) => (
+              {dayAgenda.length === 0 ? <div className="empty">Bu gün için randevu yok.</div> : dayAgenda.map((appointment) => (
                 <div className="agenda-item" key={appointment.id}>
                   <div className="agenda-time">{appointment.time}</div>
                   <div className={`rail${appointment.status === "waiting" ? " amber" : ""}`} />
                   <div className="agenda-content">
                     <b><button type="button" className="patient patient-link" onClick={() => openPatientInfo(appointment)}>{appointment.patientName}</button></b>
                     <div className="small">{appointment.kindName} · {STATUS_LABELS[appointment.status]}</div>
+                    <WhatsAppContactStatus value={appointment.whatsAppContactAt} />
                     <AppointmentWhatsApp
                       appointment={appointment}
-                      onOpen={() => setPendingContactId(appointment.id)}
+                      onOpen={() => queueContact({
+                        id: appointment.id, kind: "appointment", date: appointment.date, name: appointment.patientName,
+                      })}
                     />
-                    {String(pendingContactId) === String(appointment.id) && (
-                      <button
-                        type="button"
-                        className="wa-contact-confirm"
-                        disabled={String(contactingId) === String(appointment.id)}
-                        onClick={() => confirmContact(appointment)}
-                      >
-                        {String(contactingId) === String(appointment.id) ? "Kaydediliyor…" : "İletişim sağlandı"}
-                      </button>
-                    )}
                   </div>
                 </div>
               ))}
             </div>
-            <div className="notice">Hatırlatma zamanı geldiğinde uygulama küçük bir pencere açar. Tıklayınca WhatsApp taslağı açılır; mesajı kontrol edip siz gönderirsiniz.</div>
           </div>
         </div>
       </section>
@@ -784,18 +1089,18 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
         }}>
           <section className="modal appointment-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
             <div className="modal-head">
-              <div><h2 id="modal-title">{editing ? "Randevuyu düzenle" : requestToConvert ? "Talebi randevuya çevir" : "Yeni randevu"}</h2><p>Gerekli alanları doldurup kaydedin.</p></div>
+              <div>
+                <h2 id="modal-title">{editing ? "Randevuyu düzenle" : requestToConvert ? "Talebi randevuya çevir" : "Yeni randevu"}</h2>
+                <p>{requestToConvert ? "Talep bilgilerini kontrol edip randevuyu onaylayın." : "Gerekli alanları doldurup kaydedin."}</p>
+              </div>
               <button type="button" className="close" aria-label="Kapat" onClick={() => setModalOpen(false)}>×</button>
             </div>
-            {requestToConvert && (
-              <div className="ctx">
-                <div className="why">Web sitesi talebi: {requestToConvert.full_name} · {formatPhone(requestToConvert.phone)}</div>
-                <div className="ctx-note">Talep ve randevu tek işlemde kaydedilecek; randevu kaynağı Web sitesi olacak.</div>
-              </div>
-            )}
             {selectedPatient && !requestToConvert && <PatientContext patient={selectedPatient} />}
             <form key={modalPatientId} id="appointment-form" onSubmit={submitAppointment}>
               <div className="form-grid">
+                {editing?.requestId && editing.status === "waiting" && Date.parse(editing.endsAt) > now && (
+                  <AppointmentManagementLink key={editing.id} appointmentId={editing.id} />
+                )}
                 <div className="field full patient-picker">
                   <label htmlFor="appointment-patient">Hasta adı soyadı *</label>
                   <input
@@ -803,11 +1108,12 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
                     value={patientQuery}
                     maxLength={120}
                     required
+                    readOnly={Boolean(requestToConvert)}
                     autoComplete="off"
                     placeholder="Ad Soyad"
                     onChange={(event) => handlePatientName(event.target.value)}
                   />
-                  {patientOptions.length > 0 && patientQuery !== selectedPatient?.name && (
+                  {!requestToConvert && patientOptions.length > 0 && patientQuery !== selectedPatient?.name && (
                     <div className="patient-options" role="listbox" aria-label="Kayıtlı hastalar">
                       {patientOptions.map((patient) => (
                         <button type="button" key={patient.id} onClick={() => choosePatient(patient)}>
@@ -816,21 +1122,27 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
                       ))}
                     </div>
                   )}
-                  {!selectedPatient && patientQuery.trim() && patientOptions.length === 0 && (
+                  {!requestToConvert && !selectedPatient && patientQuery.trim() && patientOptions.length === 0 && (
                     <small className="field-hint">Kayıtlı eşleşme bulunamadı; kaydedildiğinde randevu adayı oluşturulur.</small>
                   )}
                 </div>
 
                 <div className="field">
-                  <PhoneInput
-                    key={phoneInputKey}
-                    id="appointment-phone"
-                    label="Telefon *"
-                    defaultCountry={splitPhone(form.phone).country}
-                    defaultNumber={splitPhone(form.phone).number}
-                    required
-                    onChange={(phone) => setFormValue("phone", phone ?? "")}
-                  />
+                  {requestToConvert ? (
+                    <>
+                      <label htmlFor="appointment-phone">Telefon *</label>
+                      <input id="appointment-phone" type="tel" value={formatPhone(form.phone)} readOnly />
+                    </>
+                  ) : (
+                    <PhoneInput
+                      key={phoneInputKey}
+                      id="appointment-phone"
+                      label="Telefon *"
+                      {...splitPhone(form.phone)}
+                      required
+                      onChange={(phone) => setFormValue("phone", phone ?? "")}
+                    />
+                  )}
                 </div>
                 <div className="field">
                   <label htmlFor="appointment-kind">Randevu türü *</label>
@@ -840,12 +1152,21 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
                 </div>
                 <div className="field">
                   <label htmlFor="appointment-date">Tarih *</label>
-                  <input id="appointment-date" type="date" required value={form.date} onChange={(event) => setFormValue("date", event.target.value)} />
+                  <input id="appointment-date" type="date" required readOnly={Boolean(requestToConvert?.change)} value={form.date} onChange={(event) => setFormValue("date", event.target.value)} />
                 </div>
                 <div className="field">
                   <label htmlFor="appointment-time">Saat *</label>
-                  <input id="appointment-time" type="time" required value={form.time} onChange={(event) => setFormValue("time", event.target.value)} />
+                  <input id="appointment-time" type="time" required readOnly={Boolean(requestToConvert?.change)} value={form.time} onChange={(event) => setFormValue("time", event.target.value)} />
                 </div>
+                <AppointmentPatientHistory
+                  key={JSON.stringify([requestToConvert?.id, editing?.id, form.patientId, form.patientName, form.phone, form.date])}
+                  requestId={requestToConvert?.id}
+                  appointmentId={editing?.id}
+                  patientId={form.patientId}
+                  name={form.patientName}
+                  phone={appointmentPhone(form.phone) ? form.phone : ""}
+                  date={form.date}
+                />
                 <div className="field full">
                   <label>Boş saatler <span className="small">(seçili tarih ve süre için)</span></label>
                   <div className="slots">
@@ -854,7 +1175,7 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
                         type="button"
                         className={`slot${form.time === slot.label ? " on" : ""}${slot.busy ? " busy" : ""}`}
                         key={slot.label}
-                        disabled={slot.busy}
+                        disabled={slot.busy || Boolean(requestToConvert?.change)}
                         title={slot.busy ? "Dolu" : undefined}
                         onClick={() => setFormValue("time", slot.label)}
                       >
@@ -878,37 +1199,112 @@ export default function AppointmentsClient({ initialData, today, initialNow }) {
                     {Object.entries(STATUS_LABELS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
                   </select>
                 </div>
-                <div className="field">
-                  <label htmlFor="appointment-source">Randevu kaynağı</label>
-                  <select
-                    id="appointment-source"
-                    value={form.referralSourceId}
-                    disabled={Boolean(form.patientId) || Boolean(requestToConvert)}
-                    onChange={(event) => setFormValue("referralSourceId", event.target.value)}
-                  >
-                    <option value="">Seçilmedi</option>
-                    {sources.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
-                  </select>
-                  {form.patientId && <small className="field-hint">Kayıtlı hastanın kaynak bilgisi kullanılır.</small>}
-                  {requestToConvert && <small className="field-hint">Talep randevuya çevrildiğinde kaynak Web sitesi olur.</small>}
-                </div>
+                {requestToConvert ? (
+                  <dl className="field appointment-source-info">
+                    <dt>Randevu kaynağı</dt>
+                    <dd>Web sitesi</dd>
+                  </dl>
+                ) : (
+                  <div className="field">
+                    <label htmlFor="appointment-source">Randevu kaynağı</label>
+                    <select
+                      id="appointment-source"
+                      value={form.referralSourceId}
+                      disabled={Boolean(form.patientId)}
+                      onChange={(event) => setFormValue("referralSourceId", event.target.value)}
+                    >
+                      <option value="">Seçilmedi</option>
+                      {sources.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+                    </select>
+                    {form.patientId && <small className="field-hint">Kayıtlı hastanın kaynak bilgisi kullanılır.</small>}
+                  </div>
+                )}
                 <div className="field full">
                   <label htmlFor="appointment-notes">Not (isteğe bağlı)</label>
                   <textarea id="appointment-notes" rows="3" maxLength="500" placeholder="Randevuya dair kısa not…" value={form.notes} onChange={(event) => setFormValue("notes", event.target.value)} />
                 </div>
               </div>
+              {formError && (
+                <p className="appointment-form-alert" role="alert">
+                  <span aria-hidden="true">!</span>
+                  {formError}
+                </p>
+              )}
               <div className="modal-foot">
                 {editing && editing.status !== "cancelled" && (
                   <button type="button" className="btn danger cancel-appointment" onClick={() => cancel(editing)}>Randevuyu iptal et</button>
                 )}
                 <button type="button" className="btn" onClick={() => setModalOpen(false)}>Vazgeç</button>
-                <button className="btn primary" type="submit" disabled={saving}>{saving ? "Kaydediliyor…" : "Randevuyu kaydet"}</button>
+                <button className="btn primary" type="submit" disabled={saving}>
+                  {saving ? "Kaydediliyor…" : requestToConvert ? "Randevuyu onayla" : "Randevuyu kaydet"}
+                </button>
               </div>
             </form>
           </section>
         </div>
       )}
     </main>
+  );
+}
+
+function RejectionReason({ value, onChange, disabled }) {
+  return (
+    <label className="field appointment-rejection-reason">
+      <span>Müşteriye gösterilecek açıklama</span>
+      <textarea value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled}
+        required maxLength={500} rows={3} placeholder="Örneğin bu saatte müsait değiliz." />
+    </label>
+  );
+}
+
+function AppointmentManagementLink({ appointmentId }) {
+  const input = useRef(null);
+  const [url, setUrl] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState("");
+
+  async function showLink() {
+    setLoading(true);
+    setMessage("");
+    try {
+      const result = await showAppointmentManagementLink(appointmentId);
+      if (result.ok) setUrl(result.data);
+      else setMessage(result.error ?? "Bağlantı açılamadı.");
+    } catch {
+      setMessage("Bağlantı açılamadı.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setMessage("Bağlantı kopyalandı.");
+    } catch {
+      input.current?.focus();
+      input.current?.select();
+      setMessage("Bağlantıyı elle kopyalayabilirsiniz.");
+    }
+  }
+
+  return (
+    <div className="field full">
+      {url ? (
+        <>
+          <label htmlFor="appointment-management-link">Kişiye özel randevu bağlantısı</label>
+          <div className="appointment-management-link">
+            <input ref={input} id="appointment-management-link" value={url} readOnly />
+            <button type="button" className="btn" onClick={copyLink}>Kopyala</button>
+          </div>
+        </>
+      ) : (
+        <button type="button" className="btn" disabled={loading} onClick={showLink}>
+          {loading ? "Bağlantı hazırlanıyor…" : "Kişiye özel randevu bağlantısını göster"}
+        </button>
+      )}
+      {message && <small className="field-hint" role="status">{message}</small>}
+    </div>
   );
 }
 
@@ -923,30 +1319,34 @@ function StatCard({ icon, label, number, hint }) {
   );
 }
 
-function AppointmentRow({ appointment, expanded, onPatientInfo, onOpen, onAttendance }) {
+function AppointmentRow({ appointment, expanded, onToggleDetails, onOpen, onAttendance }) {
   const arrived = appointment.status === "attended";
   const missed = appointment.status === "no_show";
   const cancelled = appointment.status === "cancelled";
   return (
     <>
-      <tr data-appointment-id={appointment.id}>
-        <td><span className="time">{appointment.time}</span><span className="sub">{appointment.duration} dk</span></td>
-        <td className="appt-patient-cell">
+      <tr role="row" className="appointment-list-row" data-appointment-id={appointment.id}
+        onDoubleClick={(event) => { if (!event.target.closest(".row-actions")) onToggleDetails(); }}>
+        <td role="cell"><span className="time">{appointment.time}</span><span className="sub">{appointment.duration} dk</span></td>
+        <td role="cell" className="appt-patient-cell">
           <div className="patient-identity">
             <span className="patient-avatar" aria-hidden="true">{initials(appointment.patientName)}</span>
             <div className="patient-copy">
-              <button type="button" className="patient patient-link" onClick={onPatientInfo} title="Hasta bilgilerini görüntüle">{appointment.patientName}</button>
+              <button type="button" className="patient patient-link" aria-expanded={expanded}
+                onClick={(event) => { if (event.detail === 0) onToggleDetails(); }}
+                title="Hasta bilgileri için satıra çift tıklayın">{appointment.patientName}</button>
               <span className="sub patient-phone">{formatPhone(appointment.phone)}</span>
             </div>
           </div>
         </td>
-        <td>
+        <td role="cell">
           {appointment.kindName}
           {appointment.notes && <span className="sub">{appointment.notes}</span>}
           <span className="sub appointment-source">Kaynak: {appointment.sourceName}</span>
+          <WhatsAppContactStatus value={appointment.whatsAppContactAt} />
         </td>
-        <td><StatusBadge status={appointment.status} /></td>
-        <td>
+        <td role="cell"><StatusBadge status={appointment.status} customerCancelled={appointment.customerCancelled} /></td>
+        <td role="cell">
           <div className="row-actions">
             <button type="button" className="icon-btn open-appt" title="Randevuyu aç / düzenle" onClick={onOpen}>Aç</button>
             <button type="button" className={`attendance-btn arrived${arrived ? " is-active" : ""}`} aria-pressed={arrived} disabled={cancelled} onClick={() => onAttendance("attended")}>Geldi</button>
@@ -955,8 +1355,8 @@ function AppointmentRow({ appointment, expanded, onPatientInfo, onOpen, onAttend
         </td>
       </tr>
       {expanded && (
-        <tr className="appointment-inline-detail">
-          <td colSpan="5">
+        <tr role="row" className="appointment-inline-detail" onDoubleClick={onToggleDetails}>
+          <td role="cell" colSpan="5">
             <div className="appointment-inline-grid">
               <div><small>Telefon</small><b>{formatPhone(appointment.phone) || "Telefon eklenmedi"}</b></div>
               <div><small>Doğum tarihi</small><b>{appointment.birthDate ?? "Kayıtlı değil"}</b></div>
@@ -971,9 +1371,14 @@ function AppointmentRow({ appointment, expanded, onPatientInfo, onOpen, onAttend
   );
 }
 
-function StatusBadge({ status }) {
+function WhatsAppContactStatus({ value }) {
+  if (!value) return null;
+  return <small className="wa-contact-recorded">Son WhatsApp iletişimi · <time dateTime={value}>{formatDateTime(value)}</time></small>;
+}
+
+function StatusBadge({ status, customerCancelled }) {
   const tone = status === "waiting" ? "waiting" : status === "attended" ? "attended" : status === "no_show" ? "missed" : "cancelled";
-  return <span className={`badge ${tone}`}>{STATUS_LABELS[status] ?? status}</span>;
+  return <span className={`badge ${tone}`}>{customerCancelled ? "Müşteri iptal etti" : STATUS_LABELS[status] ?? status}</span>;
 }
 
 function PatientContext({ patient }) {
@@ -991,6 +1396,56 @@ function PatientContext({ patient }) {
         <div><span>Sıradaki randevu</span><b>{patient.nextAppointment ? new Date(patient.nextAppointment).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul" }) : "Yok"}</b></div>
       </div>
     </div>
+  );
+}
+
+function AppointmentPatientHistory({ patientId, appointmentId, requestId, name, phone, date }) {
+  const [history, setHistory] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const ready = Boolean(patientId || requestId || (name.trim() && phone));
+
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await loadAppointmentPatientContext({ patientId, appointmentId, requestId, name, phone, date });
+        if (!active) return;
+        if (result?.ok) setHistory(result.data);
+        else setFailed(true);
+      } catch {
+        if (active) setFailed(true);
+      }
+    }, requestId || patientId ? 0 : 300);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [ready, patientId, appointmentId, requestId, name, phone, date]);
+
+  if (!ready) return null;
+  const sameDay = history?.bookings.some((booking) => booking.sameDay);
+  return (
+    <section className="field full appointment-form-history" aria-label="Mevcut randevular">
+      <strong>Mevcut randevular</strong>
+      {failed && <p role="status">Mevcut randevular yüklenemedi.</p>}
+      {!history && !failed && <p role="status">Randevular kontrol ediliyor…</p>}
+      {history?.bookings.length === 0 && <p role="status">Mevcut randevu yok.</p>}
+      {sameDay && <p className="appointment-existing-warning" role="status">Bu hasta için seçili günde zaten randevu var.</p>}
+      {history?.bookings.length > 0 && (
+        <ul>
+          {history.bookings.map((booking) => (
+            <li key={booking.id}>
+              <strong>{formatDateTime(booking.startsAt)}</strong> · {booking.kindName}
+              {booking.sameDay && <span className="appointment-same-day">Seçili gün</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {history?.latestNote && (
+        <p><strong>Son hasta notu</strong> · {[history.latestNote.title, history.latestNote.body].filter(Boolean).join(" · ")}</p>
+      )}
+    </section>
   );
 }
 

@@ -1,9 +1,27 @@
 import ReferralSourcePicker from "./ReferralSourcePicker";
 import SourceIcon from "./SourceIcon";
 
-// "Randevu kaynakları": where patients came from. Each patient counts once, by their first appointment that
-// was not cancelled; the columns say whether that first visit happened. Which sources are
-// listed is shared by everyone (referral_sources.visible), chosen with "Kaynakları seç".
+const groups = [
+  { name: "Ziyaret", tone: "traffic", metrics: [
+    { key: "clicks", label: "Toplam tıklama" },
+    { key: "uniqueVisitors", label: "Farklı ziyaretçi" },
+  ] },
+  { name: "Randevu", tone: "booking", metrics: [
+    { key: "requests", label: "Randevu talebi" },
+    { key: "unapproved", label: "Onaylanmadı" },
+  ] },
+  { name: "Durum", tone: "outcome", metrics: [
+    { key: "attended", label: "Geldi", status: "arrived" },
+    { key: "noShow", label: "Gelmedi", status: "missed" },
+    { key: "waiting", label: "Bekliyor", status: "pending" },
+  ] },
+  { name: "İptal", tone: "cancellations", metrics: [
+    { key: "customerCancelled", label: "Müşteri iptali" },
+    { key: "staffCancelled", label: "Yönetici iptali" },
+  ] },
+];
+const countFormat = new Intl.NumberFormat("tr-TR");
+
 export default function ReferralSources({ table }) {
   const shown = table.rows.filter((row) => row.visible);
 
@@ -12,24 +30,45 @@ export default function ReferralSources({ table }) {
       <div className="home-panel-head home-referrals-head">
         <div>
           <h2 id="home-referrals-title">Randevu kaynakları</h2>
-          <p className="home-referrals-subtitle">Her hastanın ilk randevusu · tüm dönem</p>
+          <p id="home-referrals-period" className="home-referrals-subtitle">Seçili kaynaklar · tüm dönem</p>
         </div>
         <div className="home-referrals-actions">
-          <span className="home-referrals-total">{table.shownTotal} hasta gösteriliyor</span>
-          <ReferralSourcePicker sources={table.rows.map(({ id, name, visible, icon }) => ({ id, name, visible, icon }))} />
+          <ReferralSourcePicker
+            sources={table.rows.map(({ id, name, visible, icon, link }) => ({ id, name, visible, icon, link }))}
+            canManageSources={table.canManageSources}
+          />
         </div>
       </div>
 
       {shown.length ? (
         <div className="home-referrals-wrap">
-          <table className="home-referrals-table">
+          <table className="home-referrals-table" aria-describedby="home-referrals-period home-referrals-note">
+            <colgroup span={1} className="home-referrals-source" />
+            {groups.map((group) => (
+              <colgroup key={group.tone} span={group.metrics.length} className={`home-referrals-${group.tone}`} />
+            ))}
             <thead>
               <tr>
-                <th scope="col">Kaynak</th>
-                <th scope="col">Toplam</th>
-                <th scope="col" className="arrived">Geldi</th>
-                <th scope="col" className="missed">Gelmedi</th>
-                <th scope="col" className="pending">Bekliyor</th>
+                <th scope="col" rowSpan={2} className="home-referrals-source-heading">Kaynak</th>
+                {groups.map((group) => (
+                  <th key={group.tone} scope="colgroup" colSpan={group.metrics.length} className={`home-referrals-group home-referrals-${group.tone}`}>
+                    {group.name}
+                  </th>
+                ))}
+              </tr>
+              <tr>
+                {groups.flatMap((group) => group.metrics.map((metric, index) => {
+                  const total = metric.key === "uniqueVisitors"
+                    ? table.uniqueVisitors
+                    : shown.reduce((sum, row) => sum + row[metric.key], 0);
+                  const formatted = total === null ? "—" : countFormat.format(total);
+                  return (
+                    <th key={metric.key} scope="col" aria-label={`${metric.label}, ${total === null ? "toplam alınamadı" : `toplam ${formatted}`}`} className={index === 0 ? "home-referrals-group-start" : undefined}>
+                      <b className="home-referrals-metric-total">{formatted}</b>
+                      {metric.label}
+                    </th>
+                  );
+                }))}
               </tr>
             </thead>
             <tbody>
@@ -41,10 +80,13 @@ export default function ReferralSources({ table }) {
                       <b>{row.name}</b>
                     </span>
                   </th>
-                  <td><b>{row.total}</b></td>
-                  <td><span className="home-source-count arrived">{row.attended}</span></td>
-                  <td><span className="home-source-count missed">{row.noShow}</span></td>
-                  <td><span className="home-source-count pending">{row.waiting}</span></td>
+                  {groups.flatMap((group) => group.metrics.map((metric, index) => (
+                    <td key={metric.key} className={index === 0 ? "home-referrals-group-start" : undefined}>
+                      {metric.status ? (
+                        <span className={`home-source-count ${metric.status}`}>{countFormat.format(row[metric.key])}</span>
+                      ) : countFormat.format(row[metric.key])}
+                    </td>
+                  )))}
                 </tr>
               ))}
             </tbody>
@@ -53,7 +95,10 @@ export default function ReferralSources({ table }) {
       ) : (
         <p className="home-referrals-empty">Gösterilecek kaynak seçilmemiş. &quot;Kaynakları seç&quot; ile listeye kaynak ekleyin.</p>
       )}
-      <p className="home-referrals-note">Her hasta bir kez sayılır: iptal edilmemiş ilk randevusuyla. Kaynak o randevudan, boşsa hasta kaydından alınır; ikisi de boşsa hasta tabloda yer almaz.</p>
+      <p id="home-referrals-note" className="home-referrals-note">
+        Geldi, Gelmedi ve Bekliyor her hastanın iptal edilmemiş ilk randevusunu sayar.
+        Onaylanmadı, yanıtlanmadan süresi geçen talepleri gösterir. Yönetici iptaline reddedilen talepler de dahildir.
+      </p>
     </section>
   );
 }

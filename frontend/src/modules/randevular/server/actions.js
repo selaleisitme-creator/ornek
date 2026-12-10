@@ -5,11 +5,26 @@ import { requireStaff } from "@/lib/auth";
 import { toActionResult } from "@/modules/shared/server/actionResult";
 import * as appointmentsService from "./appointmentsService";
 import * as requestsRepo from "./appointmentsRepository";
+import { getPendingRequestCount } from "./appointmentRequestsRepository";
 
 export async function listAppointmentsForMonth(month) {
   return toActionResult(async () => {
     await requireStaff();
     return appointmentsService.getAppointmentsForMonth(month);
+  });
+}
+
+export async function findAppointmentDay(date, direction, includeDate) {
+  return toActionResult(async () => {
+    await requireStaff();
+    return appointmentsService.getBookedDate(date, direction, includeDate);
+  });
+}
+
+export async function loadAppointmentPatientContext(input) {
+  return toActionResult(async () => {
+    await requireStaff();
+    return appointmentsService.getAppointmentPatientContext(input);
   });
 }
 
@@ -24,6 +39,21 @@ export async function listOpenAppointmentRequests() {
   return toActionResult(async () => {
     await requireStaff();
     return requestsRepo.listOpenRequests();
+  });
+}
+
+export async function showAppointmentManagementLink(id) {
+  return toActionResult(async () => {
+    await requireStaff();
+    return appointmentsService.issueWebsiteManagementLink(id);
+  });
+}
+
+export async function checkPendingAppointmentRequests() {
+  return toActionResult(async () => {
+    await requireStaff();
+    await io();
+    return getPendingRequestCount();
   });
 }
 
@@ -49,8 +79,9 @@ export async function cancelAppointment(id) {
   return toActionResult(async () => {
     await requireStaff();
     await io();
-    await appointmentsService.cancelAppointment(id);
+    const result = await appointmentsService.cancelAppointment(id);
     refresh();
+    return result;
   });
 }
 
@@ -63,11 +94,21 @@ export async function convertAppointmentRequest(id, input) {
   });
 }
 
-export async function rejectAppointmentRequest(id) {
+export async function resolveAppointmentChange(requestId, changeId, approve, reason) {
   return toActionResult(async () => {
     await requireStaff();
-    await appointmentsService.rejectAppointmentRequest(id);
+    const result = await appointmentsService.resolveAppointmentChange(requestId, changeId, approve, reason);
+    if (!result?.slotTaken) refresh();
+    return result;
+  });
+}
+
+export async function rejectAppointmentRequest(id, reason) {
+  return toActionResult(async () => {
+    await requireStaff();
+    const result = await appointmentsService.rejectAppointmentRequest(id, reason);
     refresh();
+    return result;
   });
 }
 
@@ -82,15 +123,25 @@ export async function checkAppointmentReminders() {
 export async function markAppointmentReminderSent(appointmentId, offset) {
   return toActionResult(async () => {
     await requireStaff();
-    await appointmentsService.recordReminderSent(appointmentId, offset);
+    const result = await appointmentsService.recordReminderSent(appointmentId, offset);
+    refresh();
+    return result;
+  });
+}
+
+export async function undoAppointmentAction(id) {
+  return toActionResult(async () => {
+    await requireStaff();
+    await appointmentsService.undoAppointmentAction(id);
     refresh();
   });
 }
 
-export async function recordAppointmentContact(id) {
+export async function recordAppointmentContact(id, draftId) {
   return toActionResult(async () => {
     await requireStaff();
-    await appointmentsService.recordAppointmentContact(id);
+    const contactedAt = await appointmentsService.recordAppointmentContact(id, draftId);
     refresh();
+    return contactedAt;
   });
 }

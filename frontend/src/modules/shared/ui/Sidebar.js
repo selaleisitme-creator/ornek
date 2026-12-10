@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { checkPendingAppointmentRequests } from "@/modules/randevular/server/actions";
+import { APPOINTMENT_REQUESTS_CHANGED } from "@/modules/randevular/ui/appointmentRequestEvents";
 import LogoutButton from "./LogoutButton";
 import { usePanelSession } from "./panelSessionStore";
 
@@ -75,6 +77,8 @@ const NAV_ITEMS = [
 ];
 
 const PRIMARY_ITEMS = NAV_ITEMS.filter((item) => item.primary);
+const APPOINTMENTS_PATH = "/randevular";
+const REQUEST_CHECK_MS = 15_000;
 
 function allowed(item, session) {
   return item.requires !== "accounting" || session.canViewAccounting;
@@ -93,12 +97,12 @@ function NavIcon({ children }) {
   );
 }
 
-function NavLink({ item, pathname, onNavigate }) {
+function NavLink({ item, pathname, onNavigate, hasPendingRequests }) {
   const active = isActive(pathname, item.href);
   return (
     <Link
       href={item.href}
-      className={`side-link${active ? " on" : ""}`}
+      className={`side-link${active ? " on" : ""}${hasPendingRequests ? " pending-requests" : ""}`}
       aria-current={active ? "page" : undefined}
       onClick={onNavigate}
     >
@@ -108,11 +112,58 @@ function NavLink({ item, pathname, onNavigate }) {
   );
 }
 
+function usePendingAppointmentRequestCount(enabled) {
+  const [pendingCount, setPendingCount] = useState(0);
+
+  useEffect(() => {
+    if (!enabled) return;
+
+    let active = true;
+    let checking = false;
+    let refreshQueued = false;
+    async function check() {
+      if (!active || document.hidden) return;
+      if (checking) {
+        refreshQueued = true;
+        return;
+      }
+      checking = true;
+      try {
+        const result = await checkPendingAppointmentRequests();
+        if (active && result?.ok) setPendingCount(result.data);
+      } catch {
+        // The next check can catch up after a temporary connection loss.
+      } finally {
+        checking = false;
+        if (refreshQueued) {
+          refreshQueued = false;
+          void check();
+        }
+      }
+    }
+
+    const initial = window.setTimeout(check, 0);
+    const timer = window.setInterval(check, REQUEST_CHECK_MS);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener(APPOINTMENT_REQUESTS_CHANGED, check);
+    return () => {
+      active = false;
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener(APPOINTMENT_REQUESTS_CHANGED, check);
+    };
+  }, [enabled]);
+
+  return enabled ? pendingCount : 0;
+}
+
 // usePathname works without <Suspense> while every panel route is static. Once a route with an
 // unknown param is added (e.g. a patient card at /hastalar/[id]), wrap this component in <Suspense>.
 export default function Sidebar() {
   const pathname = usePathname();
   const session = usePanelSession();
+  const pendingCount = usePendingAppointmentRequestCount(session.known);
   const [moreOpen, setMoreOpen] = useState(false);
   const extraItems = NAV_ITEMS.filter((item) => !item.primary && allowed(item, session));
   const extraActive = extraItems.some((item) => isActive(pathname, item.href));
@@ -145,7 +196,7 @@ export default function Sidebar() {
 
         <div className="side-group side-primary">
           {PRIMARY_ITEMS.map((item) => (
-            <NavLink key={item.href} item={item} pathname={pathname} onNavigate={close} />
+            <NavLink key={item.href} item={item} pathname={pathname} onNavigate={close} hasPendingRequests={item.href === APPOINTMENTS_PATH && pendingCount > 0} />
           ))}
         </div>
 
@@ -169,6 +220,7 @@ export default function Sidebar() {
           <LogoutButton />
         </div>
       </nav>
+      <span className="ui-visually-hidden" role="status">{pendingCount > 0 ? `${pendingCount} randevu talebi onay bekliyor.` : ""}</span>
     </>
   );
 }

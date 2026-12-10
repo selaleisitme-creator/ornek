@@ -27,9 +27,8 @@ import {
 } from "../homeRules";
 
 // Shapes the home page: three charts, the suggestions and the referral table. The totals are added up in the
-// database (011_home_summaries.sql); the page receives only the results. People without the accounting permission never get
-// money totals: the sales chart switches to sale counts and the pending SGK suggestion is left out
-// (plan 3.7, home question 2).
+// database (011_home_summaries.sql). Panel staff see monthly sales totals. The all-time sales amount
+// and pending SGK suggestion require accounting access.
 
 const LIST_LIMIT = 300;
 
@@ -47,35 +46,29 @@ export async function getHomeView({ canSeeMoney, isAdmin = false, now = new Date
     getVisitsChart(months),
     getPaymentChart(),
     getSuggestions({ today, now, canSeeMoney, isAdmin }),
-    getReferralTable(),
+    getReferralTable(isAdmin),
   ]);
   return { months, sales, visits, payments, suggestions, referrals };
 }
 
 async function getSalesChart(months, canSeeMoney) {
   const [rows, total] = await Promise.all([repo.salesByMonth(chartStartDate(months)), repo.salesTotal()]);
-  if (!canSeeMoney) {
-    return {
-      mode: "count",
-      bars: fillMonths(months, rows, (row) => ({ value: row.sale_count }), { value: 0 }),
-      total: total.sale_count,
-    };
-  }
   return {
-    mode: "money",
-    bars: fillMonths(months, rows, (row) => ({ value: Number(row.amount) || 0 }), { value: 0 }),
-    total: Number(total.amount) || 0,
+    bars: fillMonths(months, rows, (row) => ({ value: Number(row.amount) || 0, count: row.sale_count }), { value: 0, count: 0 }),
+    totalAmount: canSeeMoney ? Number(total.amount) || 0 : null,
+    totalCount: total.sale_count,
   };
 }
 
 async function getVisitsChart(months) {
-  const rows = await repo.visitsByMonth(chartStartDate(months));
-  return fillMonths(
+  const [rows, total] = await Promise.all([repo.visitsByMonth(chartStartDate(months)), repo.attendedPatientsTotal()]);
+  const bars = fillMonths(
     months,
     rows,
     (row) => ({ fresh: row.new_patients, returning: row.returning_patients }),
     { fresh: 0, returning: 0 }
   );
+  return { bars, total };
 }
 
 async function getPaymentChart() {
@@ -134,6 +127,7 @@ async function getSuggestions({ today, now, canSeeMoney, isAdmin }) {
       rule: "Koşul: Son \"Geldi\" randevusundan, son bakım iletişiminden ya da cihaz satışından bu yana bakım aralığı geçti ve bekleyen randevusu yok.",
       patients: dueMaintenance.map((patient) => ({
         ...patientRow(patient),
+        whatsappConsent: patient.whatsappConsent,
         note: `Bakım iletişimi zamanı${patient.devices ? ` · ${summarizeDevices(patient.devices)}` : ""}`,
         whatsappText: `Merhaba ${firstName(patient.full_name)}, Şelale İşitme'den yazıyoruz. Cihazınızın periyodik bakım zamanı geldi; size uygun bir gün için randevu oluşturalım mı?`,
       })),
@@ -369,21 +363,46 @@ function invoiceLinks(links) {
 // Public address of the source-icons bucket (008: anyone may read it), where uploaded logos live.
 const ICON_BASE = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/source-icons`;
 
-async function getReferralTable() {
-  const [sources, countRows] = await Promise.all([repo.listReferralSources(), repo.referralCounts()]);
+async function getReferralTable(isAdmin) {
+  const [sources, countRows, linked, uniqueVisitors] = await Promise.all([
+    repo.listReferralSources(),
+    repo.referralCounts(),
+    repo.linkedReferralStats().catch((error) => {
+      console.error("Randevu linki istatistikleri okunamadı:", error.code ?? error.message);
+      return { links: [], counts: [], activity: [] };
+    }),
+    repo.visibleReferralVisitors(),
+  ]);
   const counts = new Map(
-    countRows.map((row) => [row.source_id, { total: row.total, attended: row.attended, noShow: row.no_show, waiting: row.waiting }])
+    countRows.map((row) => [row.source_id, { attended: row.attended, noShow: row.no_show, waiting: row.waiting }])
   );
-  const empty = { total: 0, attended: 0, noShow: 0, waiting: 0 };
-  const rows = sources.map((source) => ({
-    id: source.id,
-    name: source.name,
-    visible: source.visible,
-    icon: referralIcon(source.name, source.icon_path, ICON_BASE),
-    ...(counts.get(source.id) ?? empty),
-  }));
-  const shown = rows.filter((row) => row.visible);
-  return { rows, shownTotal: shown.reduce((sum, row) => sum + row.total, 0) };
+  const linkedCounts = new Map(linked.counts.map((row) => [row.source_id, row]));
+  const activityCounts = new Map(linked.activity.map((row) => [row.source_id, row]));
+  const codes = new Map(linked.links.map((link) => [link.referral_source_id, link.code]));
+  const empty = { attended: 0, noShow: 0, waiting: 0 };
+  const rows = sources.map((source) => {
+    const code = codes.get(source.id);
+    const isPanelSource = source.name.trim().toLocaleLowerCase("tr-TR") === "uygulama";
+    const link = code && !isPanelSource ? new URL("/randevu", process.env.APPOINTMENT_SITE_URL || "https://www.selaleisitme.com") : null;
+    if (link) link.searchParams.set("ref", code);
+    const stats = linkedCounts.get(source.id);
+    const activity = activityCounts.get(source.id);
+    return {
+      id: source.id,
+      name: source.name,
+      visible: source.visible,
+      icon: referralIcon(source.name, source.icon_path, ICON_BASE),
+      link: link?.toString() ?? null,
+      clicks: stats?.clicks ?? 0,
+      uniqueVisitors: stats?.unique_visitors ?? 0,
+      requests: activity?.requests ?? 0,
+      unapproved: activity?.unapproved ?? 0,
+      customerCancelled: activity?.customer_cancelled ?? 0,
+      staffCancelled: activity?.staff_cancelled ?? 0,
+      ...(counts.get(source.id) ?? empty),
+    };
+  });
+  return { rows, uniqueVisitors, canManageSources: isAdmin };
 }
 
 // ---- Drill-down lists -------------------------------------------------------------------------------------
@@ -424,38 +443,66 @@ export async function setReferralVisibility(changes) {
   }
 }
 
-// Same rule as the unique index referral_sources_name_key: lower(btrim(name)).
-function sameSourceName(a, b) {
-  return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
-}
-
-// input: { name, preset, file }: the logo is a drawn preset ("youtube") or an uploaded PNG/WebP, never both missing.
-export async function addReferralSource({ name, preset, file } = {}) {
+function referralSourceName(name) {
   const clean = String(name ?? "").trim().replace(/\s+/g, " ");
   if (!clean) throw new ValidationError("Kaynak adını yazın.");
   if (clean.length > 40) throw new ValidationError("Kaynak adı en fazla 40 karakter olabilir.");
+  return clean;
+}
+
+async function withReferralIcon(preset, file, save) {
   const hasFile = file && typeof file === "object" && file.size > 0;
   const presetPath = hasFile ? null : presetIconPath(String(preset ?? ""));
-  if (!hasFile && !presetPath) throw new ValidationError("Kaynağı eklemeden önce bir simge seçin ya da logo yükleyin.");
+  if (!hasFile && preset && !presetPath) throw new ValidationError("Geçerli bir simge seçin.");
   if (hasFile) {
     const problem = iconFileError(file);
     if (problem) throw new ValidationError(problem);
   }
-  // "Kaldır" only hides a source (old appointments keep it), so adding the same name again brings that one back
-  // instead of hitting the unique name index.
-  const existing = (await repo.listAllReferralSourceNames()).find((row) => sameSourceName(row.name, clean));
-  if (existing?.active) throw new ValidationError("Bu kaynak zaten listede.");
-
   const iconPath = hasFile ? `${randomUUID()}.${file.type === "image/png" ? "png" : "webp"}` : presetPath;
   if (hasFile) await repo.uploadSourceIcon(iconPath, file);
   try {
-    if (existing) return await repo.reactivateReferralSource(existing.id, clean, iconPath);
-    return await repo.insertReferralSource(clean, (await repo.maxReferralSortOrder()) + 1, iconPath);
+    return await save(iconPath);
   } catch (error) {
-    // Without its row nobody points at the file, so it must not stay in Storage.
     if (hasFile) await repo.removeSourceIcon(iconPath).catch((removeError) => console.error(removeError));
     throw error;
   }
+}
+
+export async function addReferralSource({ name, preset, file }) {
+  const clean = referralSourceName(name);
+  return withReferralIcon(preset, file, async (iconPath) => {
+    if (!iconPath) throw new ValidationError("Kaynağı eklemeden önce bir simge seçin ya da logo yükleyin.");
+    const slug = clean.toLocaleLowerCase("tr-TR").replace(/ı/g, "i").normalize("NFKD")
+      .replace(/\p{M}/gu, "").replace(/[^a-z0-9]+/g, "-").replace(/^-/, "").slice(0, 60).replace(/-$/, "");
+    try {
+      let id;
+      try {
+        id = await repo.insertLinkedReferralSource(clean, slug || `kaynak-${randomUUID()}`, iconPath);
+      } catch (error) {
+        if (error.code !== "23505") throw error;
+        id = await repo.insertLinkedReferralSource(clean, `${slug || "kaynak"}-${randomUUID().slice(0, 12)}`, iconPath);
+      }
+      return { id, name: clean };
+    } catch (error) {
+      if (error.code === "P0001") throw new ValidationError("Bu kaynak zaten listede. Mevcut linkini kullanabilirsin.");
+      throw error;
+    }
+  });
+}
+
+export async function editReferralSource(id, { name, preset, file }) {
+  const sourceId = Number(id);
+  if (!Number.isSafeInteger(sourceId) || sourceId <= 0) throw new ValidationError("Geçersiz kaynak.");
+  const clean = referralSourceName(name);
+  await withReferralIcon(preset, file, async (iconPath) => {
+    const fields = iconPath ? { name: clean, icon_path: iconPath } : { name: clean };
+    try {
+      if (!await repo.editActiveReferralSource(sourceId, fields)) throw new ValidationError("Kaynak bulunamadı.");
+    } catch (error) {
+      if (error.code === "23505") throw new ValidationError("Bu kaynak adı zaten kullanılıyor.");
+      throw error;
+    }
+  });
 }
 
 // Removing hides the source from the list and the pickers; old appointments keep their source.
