@@ -40,6 +40,11 @@ describe("chartScale", () => {
     expect(chartScale(6).ticks).toEqual([0, 1.5, 3, 4.5, 6]);
     expect(chartScale(0).max).toBe(4);
   });
+
+  it("uses whole numbers for patient counts even when there are very few visits", () => {
+    expect(chartScale(1, { wholeTicks: true }).ticks).toEqual([0, 1, 2, 3, 4]);
+    expect(chartScale(6, { wholeTicks: true }).ticks).toEqual([0, 2, 4, 6, 8]);
+  });
 });
 
 describe("paymentShares", () => {

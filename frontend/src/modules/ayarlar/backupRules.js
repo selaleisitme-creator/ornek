@@ -20,6 +20,8 @@ export const BACKUP_TABLES = [
   "stock_removals",
   "price_changes",
   "referral_sources",
+  "appointment_referral_links",
+  "appointment_referral_visits",
   "patients",
   "patient_national_ids",
   "national_id_views",
@@ -33,6 +35,8 @@ export const BACKUP_TABLES = [
   "sale_tasks",
   "device_replacements",
   "appointment_requests",
+  "appointment_management_links",
+  "appointment_change_requests",
   "appointment_kinds",
   "appointments",
   "appointment_reminders",
@@ -45,6 +49,7 @@ export const BACKUP_TABLES = [
 export const BACKUP_SKIPPED = {
   backup_runs: "the backups' own log; restoring it would describe files that no longer exist",
   mfa_recovery_codes: "hashes of sign-in recovery codes; after a restore everyone gets new ones",
+  appointment_undo_receipts: "temporary undo receipts depend on the original database row versions",
 };
 
 export const WEEKDAYS = ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"]; // 0 = Sunday, like settings.backup_weekday

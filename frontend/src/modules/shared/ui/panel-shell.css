@@ -122,6 +122,30 @@ body:has(.panel-shell) {
   box-shadow: 0 2px 8px rgba(15, 35, 65, .12);
 }
 
+.side-link.pending-requests > span {
+  --request-hot: #ffd070;
+  --request-cool: #ffad54;
+  --request-glow: rgb(255 131 32 / 90%);
+  color: var(--request-hot);
+  font-weight: 900;
+  animation: appointment-request-pulse 1.4s ease-in-out infinite;
+}
+
+.side-link.on.pending-requests > span {
+  --request-hot: #9e3200;
+  --request-cool: #7b310e;
+  --request-glow: rgb(255 119 27 / 70%);
+}
+
+@keyframes appointment-request-pulse {
+  0%, 100% { color: var(--request-hot); text-shadow: 0 0 9px var(--request-glow), 0 0 17px var(--request-glow); }
+  50% { color: var(--request-cool); text-shadow: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-link.pending-requests > span { animation: none; }
+}
+
 /* The "Menü" button and its backdrop exist only on phones. */
 .side-more,
 .side-backdrop { display: none; }

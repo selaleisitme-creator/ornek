@@ -49,11 +49,12 @@ export function chartStartDate(months) {
 }
 
 // Rounds the largest bar up to a readable axis top with four equal steps (0, 50, 100, 150, 200).
-export function chartScale(maxValue) {
+export function chartScale(maxValue, { wholeTicks = false } = {}) {
   if (!(maxValue > 0)) return { max: 4, ticks: [0, 1, 2, 3, 4] };
   const rawStep = maxValue / 4;
   const magnitude = 10 ** Math.floor(Math.log10(rawStep));
-  const step = [1, 1.5, 2, 2.5, 3, 5, 10].map((factor) => factor * magnitude).find((candidate) => candidate >= rawStep);
+  const niceStep = [1, 1.5, 2, 2.5, 3, 5, 10].map((factor) => factor * magnitude).find((candidate) => candidate >= rawStep);
+  const step = wholeTicks ? Math.ceil(niceStep) : niceStep;
   const max = step * 4;
   return { max, ticks: [0, 1, 2, 3, 4].map((index) => Math.round(step * index * 1000) / 1000) };
 }

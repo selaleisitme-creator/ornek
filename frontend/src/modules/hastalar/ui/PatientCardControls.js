@@ -5,11 +5,10 @@ import { useRouter } from "next/navigation";
 import Modal from "@/modules/shared/ui/Modal";
 import ConfirmDialog from "@/modules/shared/ui/ConfirmDialog";
 import { useToast } from "@/modules/shared/ui/Toast";
-import { useWhatsAppLink } from "@/modules/shared/ui/useWhatsAppLink";
+import PatientWhatsAppDraft from "@/modules/shared/ui/PatientWhatsAppDraft";
 import { NOTE_BODY_MAX, NOTE_TITLE_MAX, noteInputError, whatsappGreeting } from "../patientRules";
 import {
   addPatientNote,
-  logWhatsAppContact,
   promoteCandidate,
   removePatient,
   revealNationalId,
@@ -18,53 +17,11 @@ import PatientDialog from "./PatientDialog";
 
 // The patient card's buttons. Each one owns its small window, so the card itself stays a server component.
 
-// Opens a WhatsApp draft (a person presses send) and logs the contact. Without recorded consent it first asks
-// for confirmation, as in the design, and records the consent with the contact.
 export function WhatsAppButton({ patient }) {
-  const toast = useToast();
-  const link = useWhatsAppLink(patient.phone, whatsappGreeting(patient.name));
-  const [asking, setAsking] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  if (!link) return null;
-
-  async function log(options) {
-    const result = await logWhatsAppContact(patient.id, options);
-    if (!result?.ok) toast(result?.error ?? "İletişim kaydedilemedi.", "error");
-    return result;
-  }
-
-  if (patient.whatsappConsent) {
-    return (
-      <a className="ui-button patients-whatsapp" href={link} target="_blank" rel="noopener noreferrer" onClick={() => log()}>
-        WhatsApp
-      </a>
-    );
-  }
-
   return (
-    <>
-      <button type="button" className="ui-button patients-whatsapp" onClick={() => setAsking(true)}>
-        WhatsApp
-      </button>
-      <ConfirmDialog
-        open={asking}
-        title="WhatsApp izni"
-        message="Bu hastanın WhatsApp üzerinden iletişim izni olduğunu onaylıyor musunuz? Onay hasta kartına kaydedilir."
-        confirmLabel="Onayla ve WhatsApp'ı aç"
-        busy={busy}
-        onCancel={() => setAsking(false)}
-        onConfirm={async () => {
-          // Opened before the request: a window opened after an await is blocked as a pop-up.
-          window.open(link, "_blank", "noopener,noreferrer");
-          setBusy(true);
-          const result = await log({ confirmConsent: true });
-          setBusy(false);
-          setAsking(false);
-          if (result?.ok) toast("WhatsApp izni kaydedildi.");
-        }}
-      />
-    </>
+    <PatientWhatsAppDraft patient={patient} message={whatsappGreeting(patient.name)} className="ui-button patients-whatsapp">
+      WhatsApp
+    </PatientWhatsAppDraft>
   );
 }
 

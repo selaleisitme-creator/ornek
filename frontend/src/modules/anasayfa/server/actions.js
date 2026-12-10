@@ -1,17 +1,15 @@
 "use server";
 
 import { refresh } from "next/cache";
-import { requireStaff } from "@/lib/auth";
+import { requireAccounting, requireAdmin, requireStaff } from "@/lib/auth";
 import { toActionResult } from "@/modules/shared/server/actionResult";
 import * as homeService from "./homeService";
 
-// Thin gate for the home page. The two lists load when their window opens, so the page itself stays light.
-// Interns may use all of these (plan 1.5.1); single sale amounts in the list are visible to them by design
-// (plan 3.7), only the totals are hidden.
+// The detail lists load when their window opens. Monthly totals are loaded with the page.
 
 export async function loadSoldItems() {
   return toActionResult(async () => {
-    await requireStaff();
+    await requireAccounting();
     return homeService.getSoldItems();
   });
 }
@@ -34,7 +32,7 @@ export async function saveReferralVisibility(changes) {
 // FormData, because an uploaded logo only travels to a Server Action inside form data. Fields: name, preset, icon.
 export async function addReferralSource(formData) {
   return toActionResult(async () => {
-    await requireStaff();
+    await requireAdmin();
     if (!(formData instanceof FormData)) throw new TypeError("Expected form data");
     const source = await homeService.addReferralSource({
       name: formData.get("name"),
@@ -43,6 +41,19 @@ export async function addReferralSource(formData) {
     });
     refresh();
     return source;
+  });
+}
+
+export async function editReferralSource(id, formData) {
+  return toActionResult(async () => {
+    await requireAdmin();
+    if (!(formData instanceof FormData)) throw new TypeError("Expected form data");
+    await homeService.editReferralSource(id, {
+      name: formData.get("name"),
+      preset: formData.get("preset"),
+      file: formData.get("icon"),
+    });
+    refresh();
   });
 }
 
